@@ -330,6 +330,10 @@ curl -H "x-et-key: 你的密钥" http://127.0.0.1:45680/api/devices
   - 修复：中继握手缺少 `role=client` 导致连接被拒；配对码/手动配对弹窗关闭时提前 dispose 控制器导致的 `_dependents.isEmpty` 崩溃（改为 StatefulWidget 持有控制器）
 - Linux 中继单文件：`--version`、`--help`、`:45699` 启动、`/health`、`/api/devices`（未鉴权 401 / 带 Key 200）实测通过；`packaging/relay/deploy_relay.sh` 通过 `bash -n`
 - 受限说明：本云主机无 root/无 systemd，未能安装运行 coturn，因此强制 TURN 转发的真实媒体链路只做了凭证算法单元测试（RFC 5766 测试向量），未做本机 coturn 实网验证
+- Linux 正式包：`et-mirror-{server,client}-1.2.0-linux-x64.tar.gz`（约 19.0/19.9 MB）与 `et-mirror-{server,client}_1.2.0_amd64.deb`（约 16.3 MB，`dpkg-deb` 校验 Version `1.2.0`、Architecture `amd64`、描述含「局域网 / 中继远程实时投屏」）
+- Android 正式包：3 ABI × 2 角色 release 加固 APK 构建通过（`--split-per-abi --obfuscate`）；`aapt dump badging` 校验 6 个 APK 均为 versionName `1.2.0`，arm64-v8a versionCode `4005`、armeabi-v7a `3005`、x86_64 `6005`，包名 `com.et.etmirror.{server,client}`；体积：服务端 31.68/23.42/37.07 MB，客户端 32.01/23.80/37.40 MB（arm64/v7/x64）
+- Windows + 中继 CI：GitHub Actions `windows-latest` 运行 `53129682688` 成功（`build-windows` 5m08s、`build-relay` 1m48s）；Windows 服务端/客户端 EXE 冒烟测试通过，中继 Windows exe 冒烟测试 `--version` 通过；已发布 `server-v1.2.0` / `client-v1.2.0` / `relay-v1.2.0` 三个 Release
+- Release 资产：`server-v1.2.0` 与 `client-v1.2.0` 各 8 项（Android 3 APK、Windows Setup EXE + portable ZIP、Linux tar.gz + deb、SHA256SUMS），`relay-v1.2.0` 5 项（Linux/Windows 中继、deploy_relay.sh、README.md、SHA256SUMS）；`update.json` 中服务端/客户端 14 个下载链接 + 中继 4 个链接全部 HTTP 200
 
 ### 1.1.2 及以前
 
