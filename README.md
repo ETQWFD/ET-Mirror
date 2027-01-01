@@ -340,7 +340,7 @@ curl -H "x-et-key: 你的密钥" http://127.0.0.1:45680/api/devices
 ### 1.2.2
 - 画质重协商实测：服务端 Xvfb 1280×800，客户端预置 480P 后连接，服务端日志 `quality ... -> 480p (renegotiated, scale=1.67, source=1280x800)`，客户端显示「画质 480P 流畅」、实际解码 384×240（4 核云主机软件编码器进一步 CPU 自适应）、24 fps；同一服务端同时连接第二台 1080P 客户端，服务端 `-> 1080p (renegotiated, scale=1.00, source=1280x800)`，客户端 1280×800 · 25 fps，第一台仍保持 480P 投屏互不影响，服务端首页显示「投屏 2 台」。
 - 播放交互实测：播放页双击视频在 1×/2× 间切换（右下角按钮同步变为 `1×`），放大后画面可拖动；重新进入播放页恢复 1×。
-- 受信任设备：单元测试覆盖 `cid`/`quality` 解析、无效输入清理、扫码/已信任自动放行、陌生设备必须确认，全部 49 项 Flutter 测试通过；`flutter analyze` 无告警。
+- 受信任设备：单元测试覆盖 `cid`/`quality` 解析、无效输入清理、扫码/已信任自动放行、陌生设备必须确认，全部 49 项 Flutter 测试通过；`flutter analyze` 无告警。1.2.2 正式 Linux bundle 双 Xvfb 实机复测：首次局域网连接输入 6221 仍弹服务端确认框；确认后断开重连，再次输入 6221 直接投屏、服务端无确认弹窗；重启服务端（配对码变为 6935）并重启客户端（预置画质 480P）后再次连接，服务端从 `trusted_clients_v1` 恢复受信任设备并直接放行，日志仅一次 `-> 480p (renegotiated, scale=1.67, source=1280x800)`（无 auto→480p 二次重建），客户端显示「384×240 · 28 fps · 0 ms · 直连 · 480P」，服务端显示「投屏 1 台」。
 - Linux 正式包：重新执行 `bash packaging/linux/build_linux.sh all`（打包前清理角色构建目录，修正 CMake `ET_ROLE` 缓存导致可执行文件名错误的问题），产出 tar.gz + deb 四个 1.2.2 包。
 - 中继：Linux 单文件二进制重新编译并通过 `--version`、`--check`、TLS 自检与 HTTPS/WSS 实测（见交付说明）。
 - Android / Windows / Release / 官网 / update.json：见交付目录 `ET-Mirror-1.2.2` 与 GitHub Release `server-v1.2.2`、`client-v1.2.2`、`relay-v1.2.2`；官网 `https://etqwfd.github.io/ET-Mirror/`。
