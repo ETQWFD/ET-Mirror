@@ -1,0 +1,131 @@
+name: Build Windows packages
+
+# 在 GitHub 官方 Windows 运行器上原生编译 ETOS Mirror 服务端 / 客户端（Flutter Windows），
+# 生成 Inno Setup 安装包与便携包，并挂到各自的角色 Release（server-v* / client-v*）。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（例如 1.1.0）"
+        required: true
+        default: "1.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+
+      - name: Show Flutter version
+        shell: pwsh
+        run: flutter --version
+
+      - name: Flutter pub get
+        shell: pwsh
+        run: flutter pub get
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build & package server
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version "$env:VERSION"
+
+      - name: Build & package client
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version "$env:VERSION"
+
+      - name: Smoke test (exe starts and stays alive)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($role in @("server", "client")) {
+            $exe = if ($role -eq "server") { "dist\windows\server\ETMirrorServer.exe" } else { "dist\windows\client\ETMirrorClient.exe" }
+            $p = Start-Process -FilePath $exe -PassThru
+            Start-Sleep -Seconds 12
+            $p.Refresh()
+            if ($p.HasExited) {
+              Write-Output "$role smoke test: EXITED code=$($p.ExitCode)"
+              $failed = $true
+            } else {
+              Write-Output "$role smoke test: ALIVE pid=$($p.Id)"
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages-${{ inputs.version }}
+          if-no-files-found: error
+          path: |
+            dist/windows/ET-Mirror-*-Setup-*-x64.exe
+            dist/windows/ET-Mirror-*-windows-x64-portable.zip
+
+      - name: Publish role-specific GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ inputs.version }}"
+          foreach ($role in @("server", "client")) {
+            $tag = "$role-v$v"
+            if ($role -eq "server") {
+              $cap = "Server"
+              $title = "ET Mirror 服务端 v$v（ETOS）"
+              $lines = @(
+                "ET Mirror 服务端（ETOS）v$v",
+                "",
+                "1. 新增“检查更新”：仅检查并更新服务端自身版本，支持“暂不更新”/“立即更新”跳转官方 GitHub 仓库。",
+                "2. 界面品牌与关于页升级为 ETOS，版权声明中文化。",
+                "3. 新增中文《ET Mirror 软件许可协议与免责声明》。",
+                "4. 修复已知问题，版本号升级至 1.1.0。",
+                "",
+                "本 Release 仅包含服务端产物（服务端不会更新成客户端）。"
+              )
+            } else {
+              $cap = "Client"
+              $title = "ET Mirror 客户端 v$v（ETOS）"
+              $lines = @(
+                "ET Mirror 客户端（ETOS）v$v",
+                "",
+                "1. 新增“设置”页与“检查更新”：仅检查并更新客户端自身版本，支持“暂不更新”/“立即更新”跳转官方 GitHub 仓库。",
+                "2. 界面品牌与关于页升级为 ETOS，版权声明中文化。",
+                "3. 新增中文《ET Mirror 软件许可协议与免责声明》。",
+                "4. 修复已知问题，版本号升级至 1.1.0。",
+                "",
+                "本 Release 仅包含客户端产物（客户端不会更新成服务端）。"
+              )
+            }
+            $notesFile = "release_notes_$role.md"
+            [IO.File]::WriteAllText((Join-Path $PWD $notesFile), ($lines -join "`n"), [Text.UTF8Encoding]::new($false))
+
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -ne 0) {
+              gh release create $tag --title $title --notes-file $notesFile
+            } else {
+              gh release edit $tag --title $title --notes-file $notesFile
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release create/edit failed for $tag" }
+
+            $setup = "dist\windows\ET-Mirror-$cap-Setup-$v-x64.exe"
+            $portable = "dist\windows\ET-Mirror-$cap-$v-windows-x64-portable.zip"
+            gh release upload $tag $setup $portable --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag" }
+          }

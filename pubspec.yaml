@@ -1,0 +1,31 @@
+name: et_mirror
+description: "ET Mirror（ETOS）- 局域网实时投屏"
+publish_to: 'none'
+version: 1.1.0+2002
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.5.0
+  flutter_webrtc: ^1.7.0
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^7.5.0
+  tray_manager: 0.5.3
+  window_manager: 0.5.2
+  shared_preferences: ^2.5.6
+  uuid: ^4.5.3
+  material_symbols_icons: ^4.2800.0
+  url_launcher: ^6.3.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/

@@ -1,0 +1,521 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_symbols_icons/symbols.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../app/theme.dart';
+import '../app/update_ui.dart';
+import '../core/app_info.dart';
+import '../core/protocol.dart';
+import '../desktop/desktop_shell.dart';
+import 'mirror_server.dart';
+import 'server_controller.dart';
+import 'settings_page.dart';
+
+final GlobalKey<NavigatorState> serverNavigatorKey = GlobalKey<NavigatorState>();
+
+class ServerApp extends StatelessWidget {
+  const ServerApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: AppInfo.windowTitle('server'),
+      debugShowCheckedModeBanner: false,
+      theme: buildEtTheme(),
+      navigatorKey: serverNavigatorKey,
+      home: const ServerPage(),
+    );
+  }
+}
+
+class ServerPage extends ConsumerStatefulWidget {
+  const ServerPage({super.key});
+
+  @override
+  ConsumerState<ServerPage> createState() => _ServerPageState();
+}
+
+class _ServerPageState extends ConsumerState<ServerPage> {
+  DesktopShell? _shell;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!Platform.isAndroid) {
+      _shell = DesktopShell(
+        title: AppInfo.windowTitle('server'),
+        navigatorKey: serverNavigatorKey,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) => _shell!.init());
+    }
+    // 启动后自动检查更新：只看服务端自己的版本，无更新/已跳过时不打扰
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future<void>.delayed(const Duration(seconds: 4), () {
+        if (mounted) unawaited(UpdateUi.autoCheck(context, role: 'server'));
+      });
+    });
+  }
+
+  Future<void> _showPairDialog(PairPrompt prompt) async {
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('配对请求'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _InfoRow(label: '来源设备', value: prompt.device),
+            const SizedBox(height: 10),
+            _InfoRow(label: '配对码', value: prompt.code),
+            const SizedBox(height: 10),
+            _InfoRow(label: '来源地址', value: prompt.ip),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('拒绝'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认'),
+          ),
+        ],
+      ),
+    );
+    ref.read(serverControllerProvider.notifier).resolvePrompt(ok == true);
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const ServerSettingsPage()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<ServerState>(serverControllerProvider, (prev, next) {
+      final prompt = next.prompt;
+      if (prompt != null && !identical(prev?.prompt, prompt)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _showPairDialog(prompt));
+      }
+      final notice = next.notice;
+      if (notice != null && notice.isNotEmpty && notice != prev?.notice) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(notice)));
+          ref.read(serverControllerProvider.notifier).clearNotice();
+        });
+      }
+    });
+
+    final state = ref.watch(serverControllerProvider);
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _ServerHeader(state: state, onSettings: _openSettings),
+              const SizedBox(height: 18),
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1000),
+                    child: _ServerBody(state: state),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ServerHeader extends StatelessWidget {
+  const _ServerHeader({required this.state, required this.onSettings});
+
+  final ServerState state;
+  final VoidCallback onSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const ByEtBadge(),
+        const SizedBox(width: 12),
+        const Icon(Symbols.cast_rounded, size: 22, color: EtColors.text),
+        const SizedBox(width: 8),
+        const Text(
+          'ET Mirror',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: EtColors.surface,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: EtColors.border),
+          ),
+          child: const Text(
+            '服务端',
+            style: TextStyle(fontSize: 12, color: EtColors.muted),
+          ),
+        ),
+        const Spacer(),
+        EtOutlinedButton(
+          label: '设置',
+          icon: Symbols.settings_rounded,
+          onPressed: onSettings,
+        ),
+      ],
+    );
+  }
+}
+
+class _ServerBody extends StatelessWidget {
+  const _ServerBody({required this.state});
+
+  final ServerState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final qr = _QrPanel(state: state);
+        final info = _InfoPanel(state: state);
+        if (constraints.maxWidth >= 800) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 5, child: qr),
+              const SizedBox(width: 20),
+              Expanded(flex: 6, child: info),
+            ],
+          );
+        }
+        return ListView(
+          children: [
+            qr,
+            const SizedBox(height: 16),
+            info,
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _QrPanel extends ConsumerWidget {
+  const _QrPanel({required this.state});
+
+  final ServerState state;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final qrText = PairQr(
+      id: state.id,
+      ip: state.localIp,
+      port: state.wsPort,
+      code: state.pairCode,
+    ).toUriString();
+
+    return EtCard(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Row(
+            children: [
+              Icon(Symbols.qr_code_2_rounded, size: 20, color: EtColors.muted),
+              SizedBox(width: 8),
+              Text(
+                '扫码配对',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Container(
+            width: 248,
+            height: 248,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(EtDims.radius),
+            ),
+            child: state.ready
+                ? QrImageView(
+                    data: qrText,
+                    size: 228,
+                    version: QrVersions.auto,
+                    backgroundColor: Colors.white,
+                    eyeStyle: const QrEyeStyle(
+                      eyeShape: QrEyeShape.square,
+                      color: Color(0xFF0D1117),
+                    ),
+                    dataModuleStyle: const QrDataModuleStyle(
+                      dataModuleShape: QrDataModuleShape.square,
+                      color: Color(0xFF0D1117),
+                    ),
+                  )
+                : const Center(
+                    child: CircularProgressIndicator(
+                      color: EtColors.primary,
+                      strokeWidth: 2,
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            state.pairCode,
+            style: const TextStyle(
+              fontSize: 44,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 14,
+              height: 1.0,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '配对码',
+            style: TextStyle(color: EtColors.muted, fontSize: 13),
+          ),
+          const SizedBox(height: 18),
+          EtOutlinedButton(
+            label: '刷新配对码',
+            icon: Symbols.refresh_rounded,
+            onPressed: state.ready
+                ? () => ref.read(serverControllerProvider.notifier).refreshCode()
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoPanel extends ConsumerWidget {
+  const _InfoPanel({required this.state});
+
+  final ServerState state;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(serverControllerProvider.notifier);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        EtCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _InfoRow(label: '房间名', value: state.roomName),
+              const SizedBox(height: 12),
+              _InfoRow(label: '本机地址', value: '${state.localIp}:${state.wsPort}'),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Text(
+                    '状态',
+                    style: TextStyle(color: EtColors.muted, fontSize: 13),
+                  ),
+                  const Spacer(),
+                  _PhaseIndicator(state: state),
+                ],
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Divider(height: 1),
+              ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  const Text(
+                    '当前连接数',
+                    style: TextStyle(color: EtColors.muted, fontSize: 13),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    '${state.connectedCount}',
+                    style: const TextStyle(
+                      fontSize: 40,
+                      fontWeight: FontWeight.w700,
+                      height: 1.0,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '台设备',
+                      style: TextStyle(color: EtColors.muted, fontSize: 13),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (state.isSharing)
+                    EtDangerButton(
+                      label: '停止共享',
+                      icon: Symbols.stop_circle_rounded,
+                      onPressed: () => controller.stopSharing(),
+                    ),
+                ],
+              ),
+              if (state.viewers.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: state.viewers
+                      .map((name) => _ViewerChip(name: name))
+                      .toList(),
+                ),
+              ],
+              if (state.error != null) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: EtColors.danger.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(EtDims.radius),
+                    border: Border.all(color: EtColors.danger.withValues(alpha: 0.5)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Symbols.error_rounded,
+                          size: 18, color: EtColors.danger),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          state.error!,
+                          style: const TextStyle(color: EtColors.danger, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            '同一局域网内，在客户端选择本房间，或扫描二维码配对。',
+            style: TextStyle(color: EtColors.muted, fontSize: 13),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PhaseIndicator extends StatelessWidget {
+  const _PhaseIndicator({required this.state});
+
+  final ServerState state;
+
+  @override
+  Widget build(BuildContext context) {
+    if (state.phase == ServerPhase.starting) {
+      return const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(strokeWidth: 2, color: EtColors.warn),
+          ),
+          SizedBox(width: 8),
+          Text('正在启动共享', style: TextStyle(fontSize: 14)),
+        ],
+      );
+    }
+    if (state.isSharing) {
+      return const StatusDot(color: EtColors.success, label: '正在共享画面');
+    }
+    return const StatusDot(color: EtColors.muted, label: '等待连接');
+  }
+}
+
+class _ViewerChip extends StatelessWidget {
+  const _ViewerChip({required this.name});
+
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: EtColors.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: EtColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Symbols.devices_rounded, size: 16, color: EtColors.muted),
+          const SizedBox(width: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(
+              name,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(color: EtColors.muted, fontSize: 13),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            overflow: TextOverflow.ellipsis,
+            maxLines: 2,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

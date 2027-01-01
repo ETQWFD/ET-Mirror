@@ -1,0 +1,166 @@
+import 'dart:math';
+
+/// 协议固定端口。
+///
+/// UDP 45678 用于局域网发现广播；WebSocket 45679 用于信令交换。
+class EtPorts {
+  static const int discovery = 45678;
+  static const int signaling = 45679;
+}
+
+/// 信令 / 发现消息的操作字。
+///
+/// 发现阶段：
+///   C -> 广播 `ET_DISCOVER`
+///   S -> 单播 `{"t":"ET_ANNOUNCE","id":"<uuid>","name":"<房间名>","wsPort":45679}`
+/// 信令阶段（WebSocket JSON 文本帧）：
+///   C -> S `{"op":"pair","code":"1234","device":"<设备名>"}`
+///   S -> C `{"op":"pair_denied","reason":"..."}` / `{"op":"pair_ok"}`
+///   S -> C `{"op":"offer","sdp":"..."}`
+///   C -> S `{"op":"answer","sdp":"..."}`
+///   双向  `{"op":"ice","candidate":"...","sdpMid":"...","sdpMLineIndex":0}`
+class Ops {
+  static const String discover = 'ET_DISCOVER';
+  static const String announce = 'ET_ANNOUNCE';
+  static const String pair = 'pair';
+  static const String pairOk = 'pair_ok';
+  static const String pairDenied = 'pair_denied';
+  static const String offer = 'offer';
+  static const String answer = 'answer';
+  static const String ice = 'ice';
+}
+
+/// 二维码内容：`etmirror://pair?id=<uuid>&ip=<ip>&port=45679&code=<4位数字>`
+class PairQr {
+  const PairQr({
+    required this.id,
+    required this.ip,
+    required this.port,
+    required this.code,
+  });
+
+  final String id;
+  final String ip;
+  final int port;
+  final String code;
+
+  String toUriString() => 'etmirror://pair?id=$id&ip=$ip&port=$port&code=$code';
+
+  /// 解析扫码结果，格式不符返回 null。
+  static PairQr? tryParse(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final uri = Uri.tryParse(text);
+    if (uri == null || uri.scheme != 'etmirror' || uri.host != 'pair') {
+      return null;
+    }
+    final q = uri.queryParameters;
+    final id = q['id'];
+    final ip = q['ip'];
+    final code = q['code'];
+    if (id == null || id.isEmpty) return null;
+    if (ip == null || ip.isEmpty) return null;
+    if (code == null || code.length != 4) return null;
+    final port = int.tryParse(q['port'] ?? '') ?? EtPorts.signaling;
+    return PairQr(id: id, ip: ip, port: port, code: code);
+  }
+}
+
+/// 局域网内发现到的服务端（画面源）。
+class ServerInfo {
+  ServerInfo({
+    required this.id,
+    required this.name,
+    required this.ip,
+    required this.wsPort,
+    DateTime? lastSeen,
+  }) : lastSeen = lastSeen ?? DateTime.now();
+
+  final String id;
+  final String name;
+  final String ip;
+  final int wsPort;
+  final DateTime lastSeen;
+
+  factory ServerInfo.fromJson(Map<String, dynamic> j, String ip) => ServerInfo(
+        id: '${j['id']}',
+        name: '${j['name'] ?? ''}',
+        ip: ip,
+        wsPort: (j['wsPort'] as num?)?.toInt() ?? EtPorts.signaling,
+      );
+
+  Map<String, dynamic> toAnnounceJson() => {
+        't': Ops.announce,
+        'id': id,
+        'name': name,
+        'wsPort': wsPort,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ServerInfo &&
+      other.id == id &&
+      other.name == name &&
+      other.ip == ip &&
+      other.wsPort == wsPort;
+
+  @override
+  int get hashCode => Object.hash(id, name, ip, wsPort);
+}
+
+/// WebSocket ICE 消息负载。
+class IcePayload {
+  const IcePayload({
+    required this.candidate,
+    this.sdpMid,
+    this.sdpMLineIndex,
+  });
+
+  final String candidate;
+  final String? sdpMid;
+  final int? sdpMLineIndex;
+
+  static IcePayload? fromJson(Map<String, dynamic> m) {
+    final candidate = m['candidate'];
+    if (candidate is! String || candidate.isEmpty) return null;
+    final mid = m['sdpMid'];
+    final idx = m['sdpMLineIndex'];
+    return IcePayload(
+      candidate: candidate,
+      sdpMid: mid is String ? mid : null,
+      sdpMLineIndex: idx is num ? idx.toInt() : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'op': Ops.ice,
+        'candidate': candidate,
+        'sdpMid': sdpMid,
+        'sdpMLineIndex': sdpMLineIndex,
+      };
+}
+
+/// 生成随机 4 位配对码（1000 - 9999）。
+String generatePairCode() => (1000 + Random.secure().nextInt(9000)).toString();
+
+/// 服务端拒绝 / 连接失败原因的中文文案。
+String pairReasonText(String? reason) {
+  switch (reason) {
+    case 'code_mismatch':
+      return '配对码错误';
+    case 'user_denied':
+      return '服务端已拒绝';
+    case 'capture_failed':
+      return '服务端录屏失败';
+    case 'timeout':
+      return '连接超时';
+    case 'refused':
+      return '连接被拒绝';
+    case 'closed':
+      return '连接已断开';
+    case 'bad_qr':
+      return '二维码无效';
+    default:
+      return reason == null || reason.isEmpty ? '连接失败' : '连接失败：$reason';
+  }
+}

@@ -1,0 +1,798 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:material_symbols_icons/symbols.dart';
+
+import '../app/theme.dart';
+import '../app/update_ui.dart';
+import '../core/app_info.dart';
+import '../core/protocol.dart';
+import '../desktop/desktop_shell.dart';
+import 'client_controller.dart';
+import 'client_settings_page.dart';
+import 'mirror_client.dart';
+import 'scan_page.dart';
+
+final GlobalKey<NavigatorState> clientNavigatorKey = GlobalKey<NavigatorState>();
+
+class ClientApp extends StatelessWidget {
+  const ClientApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: AppInfo.windowTitle('client'),
+      debugShowCheckedModeBanner: false,
+      theme: buildEtTheme(),
+      navigatorKey: clientNavigatorKey,
+      home: const ClientPage(),
+    );
+  }
+}
+
+class ClientPage extends ConsumerStatefulWidget {
+  const ClientPage({super.key});
+
+  @override
+  ConsumerState<ClientPage> createState() => _ClientPageState();
+}
+
+class _ClientPageState extends ConsumerState<ClientPage> {
+  DesktopShell? _shell;
+  final Map<String, FocusNode> _roomFocus = {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (!Platform.isAndroid) {
+      _shell = DesktopShell(
+        title: AppInfo.windowTitle('client'),
+        navigatorKey: clientNavigatorKey,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) => _shell!.init());
+    }
+    // 启动后自动检查更新：只看客户端自己的版本，无更新/已跳过时不打扰
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future<void>.delayed(const Duration(seconds: 4), () {
+        if (mounted) unawaited(UpdateUi.autoCheck(context, role: 'client'));
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final node in _roomFocus.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  FocusNode _focusFor(ServerInfo info) =>
+      _roomFocus.putIfAbsent(info.id, () => FocusNode(debugLabel: 'room-${info.id}'));
+
+  void _handleBack() {
+    final state = ref.read(clientControllerProvider);
+    if (state.streaming || state.busy) {
+      unawaited(ref.read(clientControllerProvider.notifier).disconnect());
+    }
+  }
+
+  /// 扫码配对：Android 走相机扫码；桌面端没有摄像头时退化为手动输入。
+  Future<void> _openScan() async {
+    if (!Platform.isAndroid) {
+      await _openManualPair();
+      return;
+    }
+    final qr = await Navigator.of(context).push<PairQr>(
+      MaterialPageRoute<PairQr>(builder: (_) => const ScanPage()),
+    );
+    if (!mounted || qr == null) return;
+    // 扫码成功：配对码由二维码自动填入并直接发起配对
+    await ref.read(clientControllerProvider.notifier).connectByQr(qr);
+  }
+
+  /// 手动配对：输入服务端地址、端口与 4 位配对码。
+  Future<void> _openManualPair() async {
+    final ipController = TextEditingController();
+    final portController = TextEditingController(text: '${EtPorts.signaling}');
+    final codeController = TextEditingController();
+    final value = await showDialog<List<String>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('手动配对'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: ipController,
+              autofocus: true,
+              decoration: const InputDecoration(hintText: '服务端地址'),
+              keyboardType: TextInputType.url,
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: portController,
+              decoration: const InputDecoration(hintText: '端口'),
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: codeController,
+              maxLength: 4,
+              decoration: const InputDecoration(
+                hintText: '配对码',
+                counterText: '',
+              ),
+              keyboardType: TextInputType.number,
+              onSubmitted: (_) =>
+                  Navigator.pop(ctx, [ipController.text, portController.text, codeController.text]),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(
+                ctx, [ipController.text, portController.text, codeController.text]),
+            child: const Text('连接'),
+          ),
+        ],
+      ),
+    );
+    ipController.dispose();
+    portController.dispose();
+    codeController.dispose();
+    if (!mounted || value == null) return;
+    final ip = value[0].trim();
+    final port = int.tryParse(value[1].trim()) ?? EtPorts.signaling;
+    final code = value[2].trim();
+    if (ip.isEmpty || code.length != 4) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请填写地址与 4 位配对码')));
+      return;
+    }
+    final info = ServerInfo(id: 'manual-$ip', name: ip, ip: ip, wsPort: port);
+    await ref.read(clientControllerProvider.notifier).connect(info, code);
+  }
+
+  /// 点击房间后输入 4 位配对码再连接。
+  Future<void> _askCode(ServerInfo info) async {
+    final codeController = TextEditingController();
+    final code = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(info.name),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Text(
+              '${info.ip}:${info.wsPort}',
+              style: const TextStyle(color: EtColors.muted, fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: codeController,
+              autofocus: true,
+              maxLength: 4,
+              textAlign: TextAlign.center,
+              keyboardType: TextInputType.number,
+              style: const TextStyle(
+                fontSize: 30,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 12,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+              decoration: const InputDecoration(
+                counterText: '',
+                hintText: '0000',
+                hintStyle: TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 12,
+                  color: EtColors.border,
+                ),
+              ),
+              onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '输入服务端二维码下方的配对码',
+              style: TextStyle(color: EtColors.muted, fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, codeController.text.trim()),
+            child: const Text('连接'),
+          ),
+        ],
+      ),
+    );
+    codeController.dispose();
+    if (!mounted || code == null) return;
+    if (code.length != 4) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请输入 4 位配对码')));
+      return;
+    }
+    await ref.read(clientControllerProvider.notifier).connect(info, code);
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const ClientSettingsPage()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(clientControllerProvider);
+    final controller = ref.read(clientControllerProvider.notifier);
+
+    Widget body;
+    if (state.streaming) {
+      body = _PlayerView(state: state);
+    } else if (state.busy) {
+      body = _ConnectingView(state: state);
+    } else if (state.phase == ClientPhase.failed) {
+      body = _FailedView(state: state, onScan: _openScan);
+    } else {
+      body = _DeviceListView(
+        state: state,
+        focusFor: _focusFor,
+        onRefresh: () => controller.refresh(),
+        onScan: _openScan,
+        onManual: _openManualPair,
+        onPick: _askCode,
+        onSettings: _openSettings,
+      );
+    }
+
+    return PopScope(
+      canPop: !state.streaming && !state.busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: Scaffold(body: body),
+    );
+  }
+}
+
+class _ClientHeader extends StatelessWidget {
+  const _ClientHeader({
+    required this.title,
+    this.count,
+    this.trailing = const <Widget>[],
+  });
+
+  final String title;
+  final int? count;
+  final List<Widget> trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const ByEtBadge(),
+        const SizedBox(width: 12),
+        Text(
+          title,
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+        ),
+        if (count != null) ...[
+          const SizedBox(width: 10),
+          Text(
+            '$count',
+            style: const TextStyle(
+              fontSize: 16,
+              color: EtColors.muted,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+        const Spacer(),
+        ...trailing,
+      ],
+    );
+  }
+}
+
+class _DeviceListView extends StatelessWidget {
+  const _DeviceListView({
+    required this.state,
+    required this.focusFor,
+    required this.onRefresh,
+    required this.onScan,
+    required this.onManual,
+    required this.onPick,
+    required this.onSettings,
+  });
+
+  final ClientState state;
+  final FocusNode Function(ServerInfo) focusFor;
+  final VoidCallback onRefresh;
+  final VoidCallback onScan;
+  final VoidCallback onManual;
+  final void Function(ServerInfo) onPick;
+  final VoidCallback onSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final servers = state.servers;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _ClientHeader(
+              title: '附近设备',
+              count: servers.length,
+              trailing: [
+                EtOutlinedButton(
+                  label: '刷新',
+                  icon: Symbols.refresh_rounded,
+                  onPressed: onRefresh,
+                ),
+                const SizedBox(width: 10),
+                EtOutlinedButton(
+                  label: '扫码配对',
+                  icon: Symbols.qr_code_scanner_rounded,
+                  onPressed: onScan,
+                ),
+                const SizedBox(width: 10),
+                EtOutlinedButton(
+                  label: '设置',
+                  icon: Symbols.settings_rounded,
+                  onPressed: onSettings,
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: servers.isEmpty
+                      ? _EmptyBody(onScan: onScan, onManual: onManual)
+                      : Column(
+                          children: [
+                            Expanded(
+                              child: FocusTraversalGroup(
+                                child: ListView.separated(
+                                  itemCount: servers.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(height: 12),
+                                  itemBuilder: (context, index) {
+                                    final info = servers[index];
+                                    return _RoomTile(
+                                      info: info,
+                                      focusNode: focusFor(info),
+                                      autofocus: index == 0,
+                                      onTap: () => onPick(info),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Symbols.keyboard_double_arrow_down_rounded,
+                                    size: 16, color: EtColors.muted),
+                                SizedBox(width: 6),
+                                Text(
+                                  '方向键选择 · OK 键连接 · 返回键退出',
+                                  style: TextStyle(
+                                    color: EtColors.muted,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyBody extends StatelessWidget {
+  const _EmptyBody({required this.onScan, required this.onManual});
+
+  final VoidCallback onScan;
+  final VoidCallback onManual;
+
+  @override
+  Widget build(BuildContext context) {
+    return EtCard(
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Symbols.wifi_tethering_rounded,
+              size: 44, color: EtColors.muted),
+          const SizedBox(height: 14),
+          const Text(
+            '正在搜索局域网设备',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '请确认服务端已启动，并与本机处于同一局域网。',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: EtColors.muted, fontSize: 13),
+          ),
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            alignment: WrapAlignment.center,
+            children: [
+              EtPrimaryButton(
+                label: '扫码配对',
+                icon: Symbols.qr_code_scanner_rounded,
+                onPressed: onScan,
+              ),
+              EtOutlinedButton(
+                label: '手动配对',
+                icon: Symbols.keyboard_rounded,
+                onPressed: onManual,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RoomTile extends StatefulWidget {
+  const _RoomTile({
+    required this.info,
+    required this.focusNode,
+    required this.autofocus,
+    required this.onTap,
+  });
+
+  final ServerInfo info;
+  final FocusNode focusNode;
+  final bool autofocus;
+  final VoidCallback onTap;
+
+  @override
+  State<_RoomTile> createState() => _RoomTileState();
+}
+
+class _RoomTileState extends State<_RoomTile> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 120),
+      decoration: BoxDecoration(
+        color: _focused ? EtColors.primarySoft : EtColors.card,
+        borderRadius: BorderRadius.circular(EtDims.radius),
+        border: Border.all(
+          color: _focused ? EtColors.primary : EtColors.border,
+          width: _focused ? 2 : 1,
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          focusNode: widget.focusNode,
+          autofocus: widget.autofocus,
+          onFocusChange: (f) => setState(() => _focused = f),
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(EtDims.radius),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: const BoxDecoration(
+                    color: EtColors.primarySoft,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Symbols.cast_rounded,
+                      size: 22, color: EtColors.primary),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.info.name,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${widget.info.ip}:${widget.info.wsPort}',
+                        style: const TextStyle(
+                          color: EtColors.muted,
+                          fontSize: 13,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Symbols.chevron_right_rounded,
+                  color: _focused ? EtColors.primary : EtColors.muted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectingView extends ConsumerWidget {
+  const _ConnectingView({required this.state});
+
+  final ClientState state;
+
+  String get _stageText {
+    switch (state.phase) {
+      case ClientPhase.connecting:
+        return '正在连接服务端';
+      case ClientPhase.pairing:
+        return '等待服务端确认';
+      case ClientPhase.negotiating:
+        return '正在建立画面通道';
+      default:
+        return '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(clientControllerProvider.notifier);
+    return SafeArea(
+      child: Stack(
+        children: [
+          const Positioned(
+            left: 24,
+            top: 18,
+            child: ByEtBadge(),
+          ),
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 3,
+                    color: EtColors.primary,
+                  ),
+                ),
+                const SizedBox(height: 22),
+                Text(
+                  state.roomName ?? '',
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _stageText,
+                  style: const TextStyle(fontSize: 14, color: EtColors.muted),
+                ),
+                const SizedBox(height: 22),
+                EtOutlinedButton(
+                  label: '取消',
+                  icon: Symbols.close_rounded,
+                  onPressed: () => controller.disconnect(),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FailedView extends ConsumerWidget {
+  const _FailedView({required this.state, required this.onScan});
+
+  final ClientState state;
+  final VoidCallback onScan;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(clientControllerProvider.notifier);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _ClientHeader(title: '连接失败'),
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: EtCard(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 28, vertical: 32),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Symbols.error_rounded,
+                            size: 44, color: EtColors.danger),
+                        const SizedBox(height: 14),
+                        Text(
+                          state.error ?? '连接失败',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (state.roomName != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            state.roomName!,
+                            style: const TextStyle(
+                              color: EtColors.muted,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 22),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 12,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            EtPrimaryButton(
+                              label: '扫码配对',
+                              icon: Symbols.qr_code_scanner_rounded,
+                              onPressed: onScan,
+                            ),
+                            EtOutlinedButton(
+                              label: '返回列表',
+                              icon: Symbols.list_rounded,
+                              onPressed: () {
+                                controller.clearError();
+                                controller.disconnect();
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayerView extends ConsumerWidget {
+  const _PlayerView({required this.state});
+
+  final ClientState state;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.read(clientControllerProvider.notifier);
+    final renderer = controller.renderer;
+    final stats = state.stats;
+    final statsParts = <String>[];
+    if (stats != null) {
+      if (stats.width != null && stats.height != null) {
+        statsParts.add('${stats.width}×${stats.height}');
+      }
+      if (stats.fps != null) {
+        statsParts.add('${stats.fps!.round()} fps');
+      }
+      if (stats.rttMs != null) {
+        statsParts.add('${stats.rttMs!.toStringAsFixed(0)} ms');
+      }
+    }
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(
+            child: RTCVideoView(
+              renderer,
+              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+              mirror: false,
+            ),
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xCC000000), Color(0x00000000)],
+                ),
+              ),
+              child: Row(
+                children: [
+                  const ByEtBadge(),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text(
+                      state.roomName ?? '',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (statsParts.isNotEmpty) ...[
+                    Text(
+                      statsParts.join(' · '),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: EtColors.muted,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                  ],
+                  EtDangerButton(
+                    label: '断开',
+                    icon: Symbols.link_off_rounded,
+                    onPressed: () => controller.disconnect(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
