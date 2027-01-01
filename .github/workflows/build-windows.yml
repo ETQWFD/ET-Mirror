@@ -192,6 +192,7 @@ jobs:
                 "",
                 "本 Release 仅包含客户端产物（客户端不会更新成服务端）。"
               )
+            }
             $notesFile = "release_notes_$role.md"
             [IO.File]::WriteAllText((Join-Path $PWD $notesFile), ($lines -join "`n"), [Text.UTF8Encoding]::new($false))
 
