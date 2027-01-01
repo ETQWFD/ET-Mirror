@@ -271,10 +271,14 @@ flutter test            # 15 个用例：更新服务、虚拟网卡过滤、360
 ## 7. 验证记录（云主机，2027-01-01）
 
 - `flutter analyze`：No issues found
-- `flutter test`：15 个用例全部通过（更新服务 5 项、虚拟网卡识别 2 项、窄屏布局 8 项）
-- Linux 端（Xvfb 双显示，服务端 :77 / 客户端 :78）：UDP 发现 → 配对码 → 服务端确认 → offer/answer/ICE → 客户端渲染服务端真实画面 → 停止共享全链路通过
-- Windows 端：GitHub Actions `windows-latest` 构建通过并产出安装包/便携包（见 Actions 日志与 Release）
-- Android 端：3 ABI × 2 角色 release 加固 APK 构建通过并经 aapt2/apksigner 校验
+- `flutter test`：15 个用例全部通过（更新服务 5 项、虚拟网卡识别 2 项、360×800 与 320×640 窄屏布局 8 项）
+- Linux 端 1.1.1（Xvfb 双显示，服务端 :77 / 客户端 :78）：
+  - 服务端启动后 350ms 内自动进入「实时监控中」，窗口标题为 `ETOS · ET Mirror 服务端 · 实时监控中`，无客户端时也保持捕获
+  - 客户端启动 5 秒内发现 `127.0.0.1:45679`；输入配对码 → 服务端弹出确认框 → 确认后客户端渲染 `960×600 · 26 fps · 0 ms` 真实画面，间隔 1 秒两帧截图对比确认画面持续更新
+  - 客户端断开后服务端保持「实时监控中」（连接数归 0）；点击「停止监控」后变为「等待开始监控」
+- Windows 端：GitHub Actions `windows-latest` 构建成功（无 Inno 卸载告警），服务端/客户端 EXE 冒烟测试均 `ALIVE`，两个 Release 各含 7 个资产
+- Android 端：3 ABI × 2 角色 release 加固 APK 构建通过；aapt2/apksigner 校验 versionName `1.1.1`、versionCode `4003/3003/6003`、包名/权限/签名，APK 内启动图标与角色源图标一致
+- 更新检查：`update.json` 中 2 角色 × 7 平台共 14 个下载链接全部 HTTP 200
 
 ---
 
