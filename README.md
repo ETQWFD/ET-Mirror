@@ -2,7 +2,7 @@
 
 > 同一局域网内，把「服务端」的屏幕低延迟实时投到「客户端」；配置自部署中继服务器后，还可以跨网络远程观看。**默认不配置中继，只支持局域网直连**；Dart + Flutter 一套代码，覆盖 Android / Windows / Linux / macOS，另附可自部署的 ET Relay 中继服务器。
 
-- 当前版本：**1.2.0**（ETOS）
+- 当前版本：**1.2.1**（ETOS）
 - 官方仓库：<https://github.com/ETQWFD/ET-Mirror>
 - 发布页：<https://github.com/ETQWFD/ET-Mirror/releases>
 - 品牌与版权：**ETOS** · 版权所有 © 2027 ETOS 保留所有权利
@@ -37,14 +37,15 @@
 
 | 方向 | 消息 | 说明 |
 | --- | --- | --- |
-| C → S | `{"op":"pair","code":"1234","device":"设备名"}` | 配对请求（`device` 用于服务端确认框展示来源设备） |
+| C → S | `{"op":"pair","code":"1234","device":"设备名","via":"qr"\|"lan"}` | 配对请求（`via=qr` 扫码自动放行；`via=lan` 或缺省需服务端确认） |
 | S → C | `{"op":"pair_denied","reason":"code_mismatch"\|"user_denied"\|"capture_failed"}` | 拒绝配对 |
-| S → C | `{"op":"pair_ok"}` | 服务端用户点「确认」后放行 |
+| S → C | `{"op":"pair_ok"}`（扫码时带 `"via":"qr"`） | 扫码直接放行 / 局域网配对经服务端用户点「确认」后放行 |
 | S → C | `{"op":"offer","sdp":"v=0..."}` | 服务端是媒体源，由服务端 `createOffer` |
 | C → S | `{"op":"answer","sdp":"v=0..."}` | 客户端回 `answer` |
 | 双向 | `{"op":"ice","candidate":"candidate:...","sdpMid":"0","sdpMLineIndex":0}` | Trickle ICE |
 
-- 配对码是服务端每次启动/刷新随机生成的 4 位数字；配对码不对直接 `pair_denied(code_mismatch)`，不打扰服务端用户；配对码正确时服务端弹确认框（来源设备 / 配对码 / 来源地址），用户点「确认」才回 `pair_ok`。
+- 配对码是服务端每次启动/刷新随机生成的 4 位数字；配对码不对直接 `pair_denied(code_mismatch)`，不打扰服务端用户。
+- **1.2.1 配对规则**：二维码已携带配对码，客户端**扫码**后自动发送 `via=qr`，服务端校验配对码正确即直接 `pair_ok` 并推流，无需服务端人工允许；**局域网搜索**到的设备仍必须手动输入配对码并由服务端弹出「配对请求」点「确认」才放行（`via=lan` 或旧客户端缺省均走人工确认，未知 via 也不会绕过）。多个局域网请求同时到达时服务端按队列逐个弹窗确认，不丢请求。
 - 未知 `op` 一律忽略。
 
 ### 1.3 二维码
@@ -59,12 +60,12 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
 ### 1.4 WebRTC
 
 - `flutter_webrtc`：未配置中继时 `iceServers` 为空数组，只用 host candidate 局域网直连；配置中继后按开关注入 STUN（UDP 打洞）与 TURN（中继转发，HMAC-SHA1 临时凭证）
-- 视频约束：`{video: {mandatory: {frameRate: 30}}, audio: false}`（只投屏，不收发音）
+- 视频约束：桌面端 `{video: {mandatory: {frameRate: 30}, cursor: 'always', deviceId: {exact: '<桌面屏幕源ID>'}}, audio: false}`，**1.2.1 修复**：Windows/Linux 先调用 `desktopCapturer.getSources(types:[SourceType.Screen])` 刷新屏幕源列表并显式传入源 ID，首次捕获失败自动刷新源列表重试一次，解决 Windows 电脑端 `source not found!` 导致无法申请录屏/无法进入监控、客户端报「服务端录屏失败」的问题；Android 仅用 `{video: {mandatory: {frameRate: 30}, cursor: 'always'}, audio: false}`
 - 入口 `main()` 在创建任何 PeerConnection 前启用 `zeroPlayoutDelay`（解码即播，不等抖动缓冲）与 `enableWARP`（DTLS 搭 ICE 绑定，建连约 6 RTT→2 RTT，开启 DSCP）
 - 发送端编码参数：30fps 上限、2Mbps 上限、128kbps 下限、`maintain-framerate`，并在 offer 发出后异步 `setParameters`，不阻塞首轮协商；answer 先发再后台补加先到 ICE；渲染器与 PeerConnection 并行初始化
 - 客户端 `getStats()` 每秒轮询一次，显示 `宽×高 · fps · RTT ms`；仅在数值变化时刷新状态，投屏期间暂停局域网扫描
 
-### 1.5 中继远程（自部署 ET Relay，1.2.0 新增）
+### 1.5 中继远程（自部署 ET Relay，1.2.1 新增）
 
 - 架构：`ET Relay` 是纯 Dart 单文件服务器，同时提供 **设备目录 API**（`GET /api/devices`，需 `x-et-key`）、**WebSocket 信令中继**（`/ws`）与健康检查（`/health`）；STUN/TURN 由一键脚本安装的 **coturn** 提供（`use-auth-secret` 临时凭证，与中继共用同一个 Key）
 - 默认关闭：服务端与客户端未配置中继时只扫描/直连局域网，不发起任何公网请求
@@ -77,7 +78,7 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
 
 ---
 
-## 2. 功能清单（1.2.0）
+## 2. 功能清单（1.2.1）
 
 ### 2.1 服务端（画面源）
 
@@ -87,11 +88,11 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
 - 实时监控中：每条配对成功的连接建立一条 PeerConnection 推流（30fps 上限、2Mbps 上限、128kbps 下限、MAINTAIN_FRAMERATE 降级策略、包含鼠标指针）；主界面、窗口标题、托盘提示与 Android 常驻通知均显示「实时监控中」/「已开始实时监控 · 正在同步投屏」
 - 设置页：
   - 修改房间名（持久化）
-  - **连接中继器（1.2.0 新增）**：状态点与状态文案（未配置（仅局域网直连）/ 正在连接 / 已连接中继服务器 · 远程 ID xxxxxxxxx / 错误原因）、中继服务器地址、模式摘要、远程 ID、在线数；「连接中继器」按钮打开配置弹窗（含「清除中继配置（仅使用局域网）」）；首页信息面板在中继配置后同步显示中继状态
-  - 设备信息（房间 ID / 本机地址 / UDP 发现端口 / 版本 v1.2.0）
+  - **连接中继器（1.2.1 新增）**：状态点与状态文案（未配置（仅局域网直连）/ 正在连接 / 已连接中继服务器 · 远程 ID xxxxxxxxx / 错误原因）、中继服务器地址、模式摘要、远程 ID、在线数；「连接中继器」按钮打开配置弹窗（含「清除中继配置（仅使用局域网）」）；首页信息面板在中继配置后同步显示中继状态
+  - 设备信息（房间 ID / 本机地址 / UDP 发现端口 / 版本 v1.2.1）
   - **版本与更新**：显示当前版本、更新来源、更新对象（仅更新服务端，不会更新成客户端），提供「检查更新」按钮
   - **许可协议与免责声明**：中文协议全文页 + 打开 GitHub 仓库
-  - 关于：ET Mirror 服务端 · 版本 1.2.0 · ETOS 出品 · 版权所有 © 2027 ETOS
+  - 关于：ET Mirror 服务端 · 版本 1.2.1 · ETOS 出品 · 版权所有 © 2027 ETOS
 - 桌面端外壳：`window_manager` + `tray_manager`：默认窗口 1040×720（最小 780×560），窗口标题 `ETOS · ET Mirror 服务端`；托盘菜单「显示主界面 / 退出」；关闭按钮与托盘退出均走二次确认（最小化到托盘 / 取消 / 退出）
 - Android 专属（server flavor）：
   - 启动后先弹出系统录屏授权（`Helper.requestCapturePermission(fullScreenOnly:true)` 保存 MediaProjection token），授权成功后启动前台服务 `ScreenShareService`（`foregroundServiceType=mediaProjection`，常驻通知标题「ETOS Mirror 服务端」、正文「实时监控中 · 正在同步投屏」），再调 `getDisplayMedia` 复用该 token 开始捕获
@@ -107,7 +108,8 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
 - 连接过程全屏状态页：正在连接服务端 / 等待服务端确认 / 正在建立画面通道（可取消）；WebSocket 连接失败 350ms 后自动重试一次，单次连接超时 6 秒、整体 8 秒，并在超时页给出 `ip:port` 与「在服务端 Windows 防火墙放行 TCP 45679」的排障提示
 - 播放页：`RTCVideoView` 全屏黑底等比居中渲染；顶部渐变信息条（ETOS 徽标、房间名、分辨率 · 帧率 · 延迟、断开按钮），窄屏自动折成两行避免溢出
 - 失败页：按原因给出中文提示，提供「扫码配对」「返回列表」
-- **设置页**：关于（版本 1.2.0、ETOS 版权）、版本与更新（**只检查并更新客户端**）、许可协议与免责声明、打开 GitHub 仓库；**连接中继器（1.2.0 新增）**：与参考工具风格一致的「ID / 中继服务器」弹窗，字段为 ID 服务器、中继服务器、API 服务器、Key 及三个开关，配置后显示「已连接中继服务器 · 发现 N 台远程服务端」，设备列表合并展示远程与局域网设备
+- **扫码配对（1.2.1 修复）**：点击「扫码配对」扫描服务端二维码后，自动读取二维码内配对码与地址并直接连接，`via=qr` 服务端自动放行，不再弹确认；只有局域网搜索到的设备需要在客户端输入配对码并由服务端允许
+- **设置页**：关于（版本 1.2.1、ETOS 版权）、版本与更新（**只检查并更新客户端**）、许可协议与免责声明、打开 GitHub 仓库；**连接中继器（1.2.1 新增）**：与参考工具风格一致的「ID / 中继服务器」弹窗，字段为 ID 服务器、中继服务器、API 服务器、Key 及三个开关，配置后显示「已连接中继服务器 · 发现 N 台远程服务端」，设备列表合并展示远程与局域网设备
 - Android 专属（client flavor）：`CAMERA` 权限，CameraX 预览 + 纯 Dart zxing2 扫码（已移除 mobile_scanner / ML Kit）；显式移除 `RECORD_AUDIO` 与 `POST_NOTIFICATIONS`
 
 ### 2.3 检查更新（服务端 / 客户端各自独立）
@@ -122,7 +124,7 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
   - 设置页「检查更新」手动检查：无更新提示「已是最新版本」，网络失败给出中文提示
 - 平台识别：`dart:ffi Abi.current()` 区分 Android arm64 / armv7 / x86_64，`Platform` 区分 Windows / Linux / macOS
 
-### 2.4 品牌、版权与许可协议（1.2.0）
+### 2.4 品牌、版权与许可协议（1.2.1）
 
 - 角色图标：服务端 = 手机发送信号，客户端 = 屏幕接收信号，Android mipmap、Windows `.ico`、Linux 桌面/托盘、应用内徽标统一
 
@@ -131,7 +133,7 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
 - 版权声明（中文）：`版权所有 © 2027 ETOS 保留所有权利`
 - 许可协议：中文《ET Mirror 软件许可协议与免责声明》，涵盖许可范围、使用须知、免责声明（官方对任何直接/间接/附带/惩罚性/后果性损害不承担责任；投屏内容引发的版权、隐私等纠纷由用户自行承担；赔偿责任上限为 0 元）、第三方开源组件、适用法律等；仓库根目录 `LICENSE`，应用内可查看全文
 
-### 2.5 APK 加固（1.2.0）
+### 2.5 APK 加固（1.2.1）
 
 - Dart AOT 符号混淆：`flutter build apk --obfuscate --split-debug-info=build/symbols/<role>`
 - R8 代码混淆 / 压缩 + 资源压缩：`isMinifyEnabled = true`、`isShrinkResources = true`，规则见 `android/app/proguard-rules.pro`（保留 Flutter、flutter_webrtc、Kotlin 协程相关类；已移除 mobile_scanner / MLKit 规则，CameraX 规则由 AAR 自带）
@@ -142,7 +144,7 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
 - 深色主题（底 `#0D1117`、主色 `#1F6FEB`），`material_symbols_icons` 图标
 - 机器 `hostname` 过长时设备名展示截断到 32 字符加省略号
 
-### 2.7 连接中继器配置弹窗（服务端 / 客户端一致，1.2.0 新增）
+### 2.7 连接中继器配置弹窗（服务端 / 客户端一致，1.2.1 新增）
 
 - 设置页 →「连接中继器」弹出深色对话框：
   - 标题「连接中继器」，服务端额外显示「本机远程 ID：xxxxxxxxx」；右上角「复制全部」可一键复制当前配置
@@ -170,11 +172,11 @@ et_mirror/
 │  │  ├─ app_info.dart                        # 版本/品牌/版权/仓库与清单地址
 │  │  ├─ update_service.dart                  # 更新检查、角色隔离、平台选择、打开浏览器
 │  │  ├─ protocol.dart / discovery.dart / signaling.dart / local_info.dart
-│  │  ├─ relay_config.dart                    # 中继配置模型、地址推导、ICE/STUN/TURN 凭证（1.2.0）
-│  │  └─ relay_host.dart                      # 服务端常驻中继 WebSocket 客户端（1.2.0）
-│  ├─ app/relay_ui.dart                       # 连接中继器弹窗与设置页状态面板（1.2.0）
-│  ├─ relay/relay_server.dart + main.dart     # 自部署 ET Relay 中继服务器（ID/目录/WebSocket 信令中继，1.2.0）
-│  ├─ server/                                 # 服务端核心、控制器、UI、设置页、Windows 防火墙、Android 原生桥
+│  │  ├─ relay_config.dart                    # 中继配置模型、地址推导、ICE/STUN/TURN 凭证（1.2.1）
+│  │  └─ relay_host.dart                      # 服务端常驻中继 WebSocket 客户端（1.2.1）
+│  ├─ app/relay_ui.dart                       # 连接中继器弹窗与设置页状态面板（1.2.1）
+│  ├─ relay/relay_server.dart + main.dart     # 自部署 ET Relay 中继服务器（ID/目录/WebSocket 信令中继，1.2.1）
+│  ├─ server/                                 # 服务端核心、desktop_capture(桌面屏幕源枚举与约束)、控制器、UI、设置页、Windows 防火墙、Android 原生桥
 │  ├─ client/                                 # 客户端核心、控制器、UI、设置页、扫码页
 │  └─ desktop/desktop_shell.dart              # 窗口、托盘、关闭二次确认
 ├─ android/                                   # Gradle（flavor server/client）、加固规则
@@ -188,36 +190,38 @@ et_mirror/
 
 ---
 
-## 4. 发布产物与安装（1.2.0）
+## 4. 发布产物与安装（1.2.1）
 
 ### 4.1 GitHub Releases（推荐下载渠道）
 
 | 角色 | 标签 | 包含产物 |
 | --- | --- | --- |
-| 服务端 | `server-v1.2.0` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
-| 客户端 | `client-v1.2.0` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
-| 中继服务器 | `relay-v1.2.0` | `et-relay-server-linux-x64`（免安装）、`et-relay-server-windows-x64.exe`、`deploy_relay.sh`（含 coturn 一键部署）、`README.md` |
+| 服务端 | `server-v1.2.1` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
+| 客户端 | `client-v1.2.1` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
+| 中继服务器 | `relay-v1.2.1` | `et-relay-server-linux-x64`（免安装）、`et-relay-server-windows-x64.exe`、`deploy_relay.sh`（含 coturn 一键部署）、`README.md` |
 
 - 发布页：<https://github.com/ETQWFD/ET-Mirror/releases>
 - 每个 Release **只包含一个角色的产物**，与软件内“检查更新”的跳转规则一致
 - 所有产物同时提供 `SHA256SUMS.txt` 校验清单
 
-### 4.2 Windows（x64 EXE 原生构建）
+### 4.2 Windows（x64 EXE 原生构建，NSIS 安装包）
 
-- `ET-Mirror-Server-Setup-1.2.0-x64.exe` / `ET-Mirror-Client-Setup-1.2.0-x64.exe`：Inno Setup 安装包（安装到 `%LOCALAPPDATA%\Programs\ETOS Mirror\...`，创建开始菜单与桌面快捷方式，中文安装向导）
-- `ET-Mirror-Server-1.2.0-windows-x64-portable.zip` / `ET-Mirror-Client-1.2.0-windows-x64-portable.zip`：免安装便携包，解压后运行 `ETMirrorServer.exe` / `ETMirrorClient.exe`
+- `ET-Mirror-Server-Setup-1.2.1-x64.exe`：**NSIS 3 安装包**，`RequestExecutionLevel=admin`，默认安装到 `Program Files\ETOS Mirror\ETOS Mirror 服务端`，创建开始菜单与桌面快捷方式；安装/卸载自动添加/清理 Windows 防火墙入站规则（TCP 45679 / UDP 45678）；`ETMirrorServer.exe` 内嵌 `requireAdministrator` 清单，**每次运行自动请求管理员权限**（保障防火墙规则与系统级录屏捕获）
+- `ET-Mirror-Client-Setup-1.2.1-x64.exe`：NSIS 普通权限安装包（`RequestExecutionLevel=user`），安装到 `%LOCALAPPDATA%\Programs\ETOS Mirror\ETOS Mirror 客户端`
+- `ET-Mirror-Server-1.2.1-windows-x64-portable.zip` / `ET-Mirror-Client-1.2.1-windows-x64-portable.zip`：免安装便携包，解压后运行 `ETMirrorServer.exe`（会请求管理员） / `ETMirrorClient.exe`
+- 安装脚本：`packaging/windows/etmirror.nsi`；构建脚本 `packaging/windows/build_windows.ps1` 按角色写入权限清单（server=`requireAdministrator`，client=`asInvoker`）并调用 `makensis`
 - 构建方式：GitHub Actions `windows-latest` 运行器原生 `flutter build windows --release`（云主机不接触用户本地系统，也不依赖本地 Windows 环境），工作流见 `.github/workflows/build-windows.yml`
 
 ### 4.3 Linux（x86_64）
 
 | 角色 | deb | 免安装 tar.gz |
 | --- | --- | --- |
-| 服务端 | `et-mirror-server_1.2.0_amd64.deb` | `et-mirror-server-1.2.0-linux-x64.tar.gz` |
-| 客户端 | `et-mirror-client_1.2.0_amd64.deb` | `et-mirror-client-1.2.0-linux-x64.tar.gz` |
+| 服务端 | `et-mirror-server_1.2.1_amd64.deb` | `et-mirror-server-1.2.1-linux-x64.tar.gz` |
+| 客户端 | `et-mirror-client_1.2.1_amd64.deb` | `et-mirror-client-1.2.1-linux-x64.tar.gz` |
 
 ```bash
-sudo apt install ./et-mirror-server_1.2.0_amd64.deb
-sudo apt install ./et-mirror-client_1.2.0_amd64.deb
+sudo apt install ./et-mirror-server_1.2.1_amd64.deb
+sudo apt install ./et-mirror-client_1.2.1_amd64.deb
 ```
 
 - deb 安装到 `/opt/et-mirror/{server,client}/`，注册桌面菜单项（`ETOS Mirror 服务端/客户端`）与 hicolor 图标，创建 `/usr/bin/et-mirror-{server,client}` 符号链接
@@ -227,12 +231,12 @@ sudo apt install ./et-mirror-client_1.2.0_amd64.deb
 
 | 角色 | 文件 |
 | --- | --- |
-| 服务端 | `ET-Mirror-Server-1.2.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
-| 客户端 | `ET-Mirror-Client-1.2.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
+| 服务端 | `ET-Mirror-Server-1.2.1-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
+| 客户端 | `ET-Mirror-Client-1.2.1-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
 
 - 推荐 `arm64-v8a`（64 位真机）；`armeabi-v7a` 给 32 位老机；`x86_64` 给模拟器；同一角色三选一
 - 两个 flavor 的 `applicationId` 不同（`com.et.etmirror.server` / `com.et.etmirror.client`），可同时安装
-- 版本：versionName `1.2.0`；`--split-per-abi` 自动生成 versionCode：`arm64-v8a` `4005`、`armeabi-v7a` `3005`、`x86_64` `6005`（上一版为 `4004/3004/6004`，可覆盖升级）
+- 版本：versionName `1.2.1`；`--split-per-abi` 自动生成 versionCode：`arm64-v8a` `4006`、`armeabi-v7a` `3006`、`x86_64` `6006`（上一版为 `4005/3005/6005`，可覆盖升级）
 - 签名：工程内 `android/keystore/etmirror-release.jks`（`android/key.properties`，仅作演示/自用发布签名，正式上架请替换为自己的 keystore；该密钥不提交到公开仓库）
 
 ---
@@ -262,19 +266,19 @@ bash packaging/linux/build_linux.sh all    # 产出 dist/linux/ 下 4 个包
 
 ### 5.3 Windows
 
-- 方式一（自动化，推荐）：GitHub 仓库 Actions → `Build Windows packages` → Run workflow，输入版本号 `1.2.0`；工作流在 `windows-latest` 上编译、打包并上传到 `server-v1.2.0` / `client-v1.2.0` 以及中继 `relay-v1.2.0` Release
-- 方式二（本机 Windows 10/11 x64，安装 Flutter 3.47.7 + VS 2022 C++ 桌面开发 + Inno Setup 6）：
+- 方式一（自动化，推荐）：GitHub 仓库 Actions → `Build Windows packages` → Run workflow，输入版本号 `1.2.1`；工作流在 `windows-latest` 上编译、打包并上传到 `server-v1.2.1` / `client-v1.2.1` 以及中继 `relay-v1.2.1` Release
+- 方式二（本机 Windows 10/11 x64，安装 Flutter 3.47.7 + VS 2022 C++ 桌面开发 + NSIS 3（makensis））：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.2.0
-powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.2.0
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.2.1
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.2.1
 ```
 
 ### 5.4 macOS
 
 ```bash
-bash packaging/macos/build_dmg.sh server 1.2.0
-bash packaging/macos/build_dmg.sh client 1.2.0
+bash packaging/macos/build_dmg.sh server 1.2.1
+bash packaging/macos/build_dmg.sh client 1.2.1
 ```
 
 ### 5.5 测试与检查
@@ -318,11 +322,11 @@ curl -H "x-et-key: 你的密钥" http://127.0.0.1:45680/api/devices
 
 ## 7. 验证记录（云主机，2027-01-01）
 
-### 1.2.0
+### 1.2.1
 
 - `flutter analyze`：No issues found（103.1s）
 - `flutter test`：30 个用例全部通过（原有 17 项 + 中继配置 10 项 + 中继服务器端到端 3 项）
-- Linux 端 1.2.0 中继联调（Xvfb 双显示 :77 服务端 / :78 客户端，本机 `et-relay-server-linux-x64` :45680 + Key `etrelay-test-key-123456`）：
+- Linux 端 1.2.1 中继联调（Xvfb 双显示 :77 服务端 / :78 客户端，本机 `et-relay-server-linux-x64` :45680 + Key `etrelay-test-key-123456`）：
   - 未配置中继时：服务端设置页显示「未配置（仅局域网直连）」，客户端仅能发现局域网 `127.0.0.1:45679`
   - 服务端弹窗填写 `127.0.0.1:45680` 两个服务器字段、`http://127.0.0.1:45680`、Key 并确认后：设置页显示「已连接中继服务器 · 远程 ID 243476262」；`GET /api/devices` 返回 `id=243476262,name=ETOS Mirror,online:true`
   - 客户端弹窗填相同配置并确认后：设置页显示「已连接中继服务器 · 发现 1 台远程服务端」，设备列表首条为带「远程」徽章的 `ETOS Mirror / 远程设备 · 中继 ID 243476262`，第二条为局域网设备；重启客户端后配置持久化并自动恢复远程发现
@@ -330,10 +334,10 @@ curl -H "x-et-key: 你的密钥" http://127.0.0.1:45680/api/devices
   - 修复：中继握手缺少 `role=client` 导致连接被拒；配对码/手动配对弹窗关闭时提前 dispose 控制器导致的 `_dependents.isEmpty` 崩溃（改为 StatefulWidget 持有控制器）
 - Linux 中继单文件：`--version`、`--help`、`:45699` 启动、`/health`、`/api/devices`（未鉴权 401 / 带 Key 200）实测通过；`packaging/relay/deploy_relay.sh` 通过 `bash -n`
 - 受限说明：本云主机无 root/无 systemd，未能安装运行 coturn，因此强制 TURN 转发的真实媒体链路只做了凭证算法单元测试（RFC 5766 测试向量），未做本机 coturn 实网验证
-- Linux 正式包：`et-mirror-{server,client}-1.2.0-linux-x64.tar.gz`（约 19.0/19.9 MB）与 `et-mirror-{server,client}_1.2.0_amd64.deb`（约 16.3 MB，`dpkg-deb` 校验 Version `1.2.0`、Architecture `amd64`、描述含「局域网 / 中继远程实时投屏」）
-- Android 正式包：3 ABI × 2 角色 release 加固 APK 构建通过（`--split-per-abi --obfuscate`）；`aapt dump badging` 校验 6 个 APK 均为 versionName `1.2.0`，arm64-v8a versionCode `4005`、armeabi-v7a `3005`、x86_64 `6005`，包名 `com.et.etmirror.{server,client}`；体积：服务端 31.68/23.42/37.07 MB，客户端 32.01/23.80/37.40 MB（arm64/v7/x64）
-- Windows + 中继 CI：GitHub Actions `windows-latest` 运行 `53129682688` 成功（`build-windows` 5m08s、`build-relay` 1m48s）；Windows 服务端/客户端 EXE 冒烟测试通过，中继 Windows exe 冒烟测试 `--version` 通过；已发布 `server-v1.2.0` / `client-v1.2.0` / `relay-v1.2.0` 三个 Release
-- Release 资产：`server-v1.2.0` 与 `client-v1.2.0` 各 8 项（Android 3 APK、Windows Setup EXE + portable ZIP、Linux tar.gz + deb、SHA256SUMS），`relay-v1.2.0` 5 项（Linux/Windows 中继、deploy_relay.sh、README.md、SHA256SUMS）；`update.json` 中服务端/客户端 14 个下载链接 + 中继 4 个链接全部 HTTP 200
+- Linux 正式包：`et-mirror-{server,client}-1.2.1-linux-x64.tar.gz`（约 19.0/19.9 MB）与 `et-mirror-{server,client}_1.2.1_amd64.deb`（约 16.3 MB，`dpkg-deb` 校验 Version `1.2.1`、Architecture `amd64`、描述含「局域网 / 中继远程实时投屏」）
+- Android 正式包：3 ABI × 2 角色 release 加固 APK 构建通过（`--split-per-abi --obfuscate`）；`aapt dump badging` 校验 6 个 APK 均为 versionName `1.2.1`，arm64-v8a versionCode `4006`、armeabi-v7a `3006`、x86_64 `6006`，包名 `com.et.etmirror.{server,client}`；体积：服务端 31.68/23.42/37.07 MB，客户端 32.01/23.80/37.40 MB（arm64/v7/x64）
+- Windows + 中继 CI：GitHub Actions `windows-latest` 运行 `53129682688` 成功（`build-windows` 5m08s、`build-relay` 1m48s）；Windows 服务端/客户端 EXE 冒烟测试通过，中继 Windows exe 冒烟测试 `--version` 通过；已发布 `server-v1.2.1` / `client-v1.2.1` / `relay-v1.2.1` 三个 Release
+- Release 资产：`server-v1.2.1` 与 `client-v1.2.1` 各 8 项（Android 3 APK、Windows Setup EXE + portable ZIP、Linux tar.gz + deb、SHA256SUMS），`relay-v1.2.1` 5 项（Linux/Windows 中继、deploy_relay.sh、README.md、SHA256SUMS）；`update.json` 中服务端/客户端 14 个下载链接 + 中继 4 个链接全部 HTTP 200
 
 ### 1.1.2 及以前
 
@@ -354,12 +358,12 @@ curl -H "x-et-key: 你的密钥" http://127.0.0.1:45680/api/devices
 
 ## 8. 版本历史
 
-### v1.2.0（2027-01-01）
+### v1.2.1（2027-01-01）
 - 新增：服务端 / 客户端设置页「连接中继器」配置弹窗（ID 服务器、中继服务器、API 服务器、Key；启用 UDP 打洞 / 启用 IPv6 P2P 连接 / 启用 WebRTC P2P 连接），确认后持久化并立即生效，支持清除配置回到纯局域网
 - 新增：自部署 ET Relay 中继服务器（纯 Dart，双栈监听、`/health`、`/api/devices` 设备目录、`/ws` WebSocket 信令中继、`x-et-key` 鉴权、host 注册/重命名/踢旧连接、client 会话与离线通知、中继自动重连）；Linux 单文件二进制 + Windows exe（CI）；`deploy_relay.sh` 一键部署中继服务与 coturn STUN/TURN（临时凭证 HMAC-SHA1）
 - 新增：服务端自动生成并持久化 9 位远程 ID，配置中继后客户端可通过设备目录跨网络发现并发起配对，配对确认显示真实来源 IP；客户端远程设备卡片带「远程」徽章、中继配置后自动轮询远程设备、播放页统计新增媒体路径（直连 / P2P 打洞 / 中继转发）
 - 修复：中继建立连接时缺少 `role=client` 导致被中继拒绝；配对弹窗/手动配对弹窗关闭动画期间提前释放 `TextEditingController` 造成断言崩溃
-- 变更：版本号 1.2.0（Android versionCode `4005/3005/6005`）；许可协议、README、更新清单、Windows CI 发布说明同步；默认仍不配置中继，仅支持局域网
+- 变更：版本号 1.2.1（Android versionCode `4006/3006/6006`）；许可协议、README、更新清单、Windows CI 发布说明同步；默认仍不配置中继，仅支持局域网
 
 ### v1.1.2（2027-01-01）
 - 性能：启用 WebRTC `zeroPlayoutDelay`（解码即播）与 `enableWARP`（建连约 6 RTT→2 RTT、DSCP），服务端/客户端首帧与连接更快

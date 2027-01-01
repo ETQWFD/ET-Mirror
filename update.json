@@ -1,45 +1,45 @@
 {
   "schema": 1,
-  "updated_at": "2027-01-01T11:30:00Z",
+  "updated_at": "2027-01-01T12:00:00Z",
   "repo": "https://github.com/ETQWFD/ET-Mirror",
   "latest": {
     "server": {
-      "version": "1.2.0",
-      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.2.0",
-      "notes": "1. 新增「连接中继器」：设置页弹窗可配置 ID 服务器、中继服务器、API 服务器、Key，以及「启用 UDP 打洞 / 启用 IPv6 P2P 连接 / 启用 WebRTC P2P 连接」开关；确认后立即持久化并生效，支持清除配置回到纯局域网。\n2. 新增自部署中继远程投屏：自动生成并持久化 9 位远程 ID，常驻连接自部署 ET Relay 中继服务器（ID 目录 + WebSocket 信令中继 + STUN/TURN），不在同一局域网的客户端也能发现、配对并实时观看。\n3. 默认不配置中继时仅支持局域网直连；配对确认框显示远程客户端真实来源 IP；中继掉线自动重连并显示中文状态。\n4. 修复中继握手参数与配对弹窗关闭崩溃等问题；检查更新只更新服务端自身（暂不更新 / 立即更新跳转本仓库）。\n5. 版本升级至 1.2.0（Android versionCode：arm64-v8a 4005 / armeabi-v7a 3005 / x86_64 6005）。",
+      "version": "1.2.1",
+      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.2.1",
+      "notes": "1. 修复 Windows 电脑端无法申请录屏/无法进入实时监控：捕获前先枚举桌面屏幕源并显式指定源 ID，首次失败自动刷新重试；手机端连接电脑端不再提示“服务端录屏失败”。\n2. 扫码配对免确认：二维码自带配对码，扫码后自动获取并直接配对通过，无需服务端允许；局域网搜索到的设备才需要输入配对码并由服务端确认。\n3. 多设备支持：支持多台客户端同时观看，局域网配对确认改队列逐个弹窗不丢请求。\n4. Windows 服务端每次运行自动请求管理员权限（requireAdministrator）；安装程序改用 NSIS，自动添加/清理防火墙规则 TCP 45679 / UDP 45678。\n5. 继续支持「连接中继器」自部署远程投屏、检查更新（只更新服务端自身，暂不更新 / 立即更新跳转本仓库）与许可协议免责声明。\n6. 版本升级至 1.2.1（Android versionCode：arm64-v8a 4006 / armeabi-v7a 3006 / x86_64 6006）。",
       "downloads": {
-        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.0/ET-Mirror-Server-1.2.0-arm64-v8a.apk",
-        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.0/ET-Mirror-Server-1.2.0-armeabi-v7a.apk",
-        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.0/ET-Mirror-Server-1.2.0-x86_64.apk",
-        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.0/ET-Mirror-Server-Setup-1.2.0-x64.exe",
-        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.0/ET-Mirror-Server-1.2.0-windows-x64-portable.zip",
-        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.0/et-mirror-server-1.2.0-linux-x64.tar.gz",
-        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.0/et-mirror-server_1.2.0_amd64.deb"
+        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.1/ET-Mirror-Server-1.2.1-arm64-v8a.apk",
+        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.1/ET-Mirror-Server-1.2.1-armeabi-v7a.apk",
+        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.1/ET-Mirror-Server-1.2.1-x86_64.apk",
+        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.1/ET-Mirror-Server-Setup-1.2.1-x64.exe",
+        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.1/ET-Mirror-Server-1.2.1-windows-x64-portable.zip",
+        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.1/et-mirror-server-1.2.1-linux-x64.tar.gz",
+        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.1/et-mirror-server_1.2.1_amd64.deb"
       }
     },
     "client": {
-      "version": "1.2.0",
-      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.2.0",
-      "notes": "1. 新增「连接中继器」：设置页弹窗可配置 ID 服务器、中继服务器、API 服务器、Key，以及「启用 UDP 打洞 / 启用 IPv6 P2P 连接 / 启用 WebRTC P2P 连接」开关；支持清除回到纯局域网。\n2. 新增远程设备发现与连接：配置中继后自动轮询远程服务端，远程设备卡片带「远程」徽章并显示中继 ID，与局域网设备一起展示；经中继完成配对码校验、服务端确认与 WebRTC 画面接收。\n3. 媒体路径优先 P2P 打洞直连，失败自动回落 TURN 中继转发；可关闭「启用 WebRTC P2P 连接」强制中继转发；播放页统计新增路径显示（直连 / P2P 打洞 / 中继转发）。\n4. 修复配对码 / 手动配对弹窗关闭时提前释放输入控制器导致的崩溃；中继握手参数问题。\n5. 检查更新只更新客户端自身（暂不更新 / 立即更新跳转本仓库）；许可协议与免责声明同步至 1.2.0。\n6. 版本升级至 1.2.0（Android versionCode：arm64-v8a 4005 / armeabi-v7a 3005 / x86_64 6005）。",
+      "version": "1.2.1",
+      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.2.1",
+      "notes": "1. 修复手机端连接电脑端提示“服务端录屏失败”：电脑端已修复桌面源枚举与录屏申请，连接后正常观看实时画面。\n2. 扫码配对免确认：扫描服务端二维码后自动读取配对码并直接配对，无需服务端手动允许；局域网搜索到的设备仍需输入配对码并由服务端确认。\n3. 优化接收流畅度与连接速度，支持多台客户端同时连接同一服务端观看。\n4. 继续支持「连接中继器」自部署远程投屏、P2P 打洞 / TURN 回落；检查更新只更新客户端自身（暂不更新 / 立即更新跳转本仓库）；许可协议免责声明同步至 1.2.1。\n5. 版本升级至 1.2.1（Android versionCode：arm64-v8a 4006 / armeabi-v7a 3006 / x86_64 6006）。",
       "downloads": {
-        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.0/ET-Mirror-Client-1.2.0-arm64-v8a.apk",
-        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.0/ET-Mirror-Client-1.2.0-armeabi-v7a.apk",
-        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.0/ET-Mirror-Client-1.2.0-x86_64.apk",
-        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.0/ET-Mirror-Client-Setup-1.2.0-x64.exe",
-        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.0/ET-Mirror-Client-1.2.0-windows-x64-portable.zip",
-        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.0/et-mirror-client-1.2.0-linux-x64.tar.gz",
-        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.0/et-mirror-client_1.2.0_amd64.deb"
+        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.1/ET-Mirror-Client-1.2.1-arm64-v8a.apk",
+        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.1/ET-Mirror-Client-1.2.1-armeabi-v7a.apk",
+        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.1/ET-Mirror-Client-1.2.1-x86_64.apk",
+        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.1/ET-Mirror-Client-Setup-1.2.1-x64.exe",
+        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.1/ET-Mirror-Client-1.2.1-windows-x64-portable.zip",
+        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.1/et-mirror-client-1.2.1-linux-x64.tar.gz",
+        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.1/et-mirror-client_1.2.1_amd64.deb"
       }
     },
     "relay": {
-      "version": "1.2.0",
-      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.0",
+      "version": "1.2.1",
+      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.1",
       "notes": "ET Relay 自部署中继服务器：设备目录 API（/api/devices）、WebSocket 信令中继（/ws）、/health；Linux 单文件二进制 + Windows exe + deploy_relay.sh（一键部署中继与 coturn STUN/TURN）。",
       "downloads": {
-        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.0/et-relay-server-linux-x64",
-        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.0/et-relay-server-windows-x64.exe",
-        "deploy-script": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.0/deploy_relay.sh",
-        "readme": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.0/README.md"
+        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.1/et-relay-server-linux-x64",
+        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.1/et-relay-server-windows-x64.exe",
+        "deploy-script": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.1/deploy_relay.sh",
+        "readme": "https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.1/README.md"
       }
     }
   }

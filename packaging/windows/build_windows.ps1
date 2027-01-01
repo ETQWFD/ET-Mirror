@@ -1,16 +1,16 @@
 ﻿# ETOS Mirror · Windows 一键构建 + 打包脚本（需在 Windows 10/11 x64 上运行）
 #
-# 前置：Flutter SDK 3.47.7、Visual Studio 2022（“使用 C++ 的桌面开发”）、Inno Setup 6
+# 前置：Flutter SDK 3.47.7、Visual Studio 2022（“使用 C++ 的桌面开发”）、NSIS 3（makensis）
 # 用法（PowerShell，在仓库根目录）：
-#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.2.0
-#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.2.0
+#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.2.1
+#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.2.1
 # 产物（dist\windows\）：
-#   ET-Mirror-<Server|Client>-Setup-<Version>-x64.exe            Inno Setup 安装包
+#   ET-Mirror-<Server|Client>-Setup-<Version>-x64.exe            NSIS 安装包（RequestExecutionLevel=admin/user）
 #   ET-Mirror-<Server|Client>-<Version>-windows-x64-portable.zip  免安装便携包
 param(
   [ValidateSet('server', 'client')]
   [string]$Role = 'server',
-  [string]$Version = '1.2.0'
+  [string]$Version = '1.2.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +19,35 @@ Set-Location $root
 
 $roleCap = if ($Role -eq 'server') { 'Server' } else { 'Client' }
 $appName = if ($Role -eq 'server') { 'ETOS Mirror 服务端' } else { 'ETOS Mirror 客户端' }
+
+# 按角色写入 Windows 可执行文件权限清单：
+# - 服务端：requireAdministrator，每次运行自动请求管理员权限（防火墙/录屏所需）
+# - 客户端：asInvoker，普通权限运行即可观看
+$elevation = if ($Role -eq 'server') { 'requireAdministrator' } else { 'asInvoker' }
+$manifest = @"
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="$elevation" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>
+"@
+$utf8Bom = New-Object System.Text.UTF8Encoding($true)
+[IO.File]::WriteAllText((Join-Path $root 'windows\runner\runner.exe.manifest'), $manifest, $utf8Bom)
 
 # 按角色写入 Windows 可执行文件图标（服务端=手机发送信号，客户端=信号接收）
 $roleIcon = Join-Path $root "assets\icons\windows\$Role.ico"
@@ -50,20 +79,20 @@ if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
 Compress-Archive -Path (Join-Path $portableStage '*') -DestinationPath $portableZip
 Remove-Item -Recurse -Force $portableStage
 
-# 查找 iscc：优先 PATH，其次 Inno Setup 6 默认安装目录
-$iscc = Get-Command iscc -ErrorAction SilentlyContinue
-$isccPath = if ($iscc) { $iscc.Source } else {
+# 查找 makensis（NSIS 3）：优先 PATH，其次 NSIS 默认安装目录
+$makensis = Get-Command makensis -ErrorAction SilentlyContinue
+$makensisPath = if ($makensis) { $makensis.Source } else {
   $candidates = @(
-    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+    "$env:ProgramFiles\NSIS\makensis.exe"
   )
   $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
-if (-not $isccPath) { throw "未找到 Inno Setup 6（iscc）。请先安装：choco install innosetup -y" }
+if (-not $makensisPath) { throw "未找到 NSIS（makensis）。请先安装：choco install nsis -y" }
 
-Write-Host "==> iscc packaging\windows\etmirror.iss /DAppRole=$Role /DAppVersion=$Version"
-& $isccPath (Join-Path $root 'packaging\windows\etmirror.iss') "/DAppRole=$Role" "/DAppVersion=$Version"
-if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败" }
+Write-Host "==> makensis /DAppRole=$Role /DAppVersion=$Version packaging\windows\etmirror.nsi"
+& $makensisPath "/DAppRole=$Role" "/DAppVersion=$Version" (Join-Path $root 'packaging\windows\etmirror.nsi')
+if ($LASTEXITCODE -ne 0) { throw "NSIS 安装包编译失败" }
 
 Write-Host "==> 完成（$appName $Version）："
 Write-Host "    dist\windows\ET-Mirror-$roleCap-Setup-$Version-x64.exe"

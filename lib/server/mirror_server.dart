@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/discovery.dart';
@@ -9,6 +10,7 @@ import '../core/relay_config.dart';
 import '../core/relay_host.dart';
 import '../core/signaling.dart';
 import '../core/webrtc_tuning.dart';
+import 'desktop_capture.dart';
 
 enum ServerPhase { standby, starting, sharing }
 
@@ -63,7 +65,8 @@ class MirrorServer {
   final Map<String, PeerSession> _peers = {};
 
   /// 外部注入：收到配对请求时弹确认框，返回 true 才放行。
-  Future<bool> Function(String device, String code, String remoteIp)? onConfirmPair;
+  Future<bool> Function(String device, String code, String remoteIp)?
+  onConfirmPair;
 
   /// 状态变化通知。
   void Function()? onChanged;
@@ -177,19 +180,29 @@ class MirrorServer {
   }
 
   Future<void> _handlePair(
-      SignalingConnection conn, String code, String device) async {
+    SignalingConnection conn,
+    String code,
+    String device,
+  ) async {
     // 配对码不对直接拒绝，不打扰服务端用户
     if (code != pairCode) {
       conn.sendOp(Ops.pairDenied, {'reason': 'code_mismatch'});
       return;
     }
-    // 配对码正确：交给 UI 弹确认框，用户确认后才放行
-    final approved = await (onConfirmPair?.call(device, code, conn.remoteIp) ?? Future.value(false));
-    if (!approved || conn.closed) {
-      conn.sendOp(Ops.pairDenied, {'reason': 'user_denied'});
-      return;
+    // 扫码配对：二维码本身已携带配对码，客户端扫码后自动配对，无需服务端再次确认；
+    // 局域网搜索到的设备仍必须输入配对码并由服务端用户点击“确认”才放行。
+    final fromQr = conn.pairVia == Ops.pairViaQr;
+    if (!fromQr) {
+      final approved =
+          await (onConfirmPair?.call(device, code, conn.remoteIp) ??
+              Future.value(false));
+      if (conn.closed) return;
+      if (!approved) {
+        conn.sendOp(Ops.pairDenied, {'reason': 'user_denied'});
+        return;
+      }
     }
-    conn.sendOp(Ops.pairOk);
+    conn.sendOp(Ops.pairOk, {if (fromQr) 'via': Ops.pairViaQr});
     await _startSession(conn);
   }
 
@@ -207,7 +220,9 @@ class MirrorServer {
       }
       // 未配置中继时 iceServers 为空（仅局域网 host candidate，零公网探测延迟）；
       // 配置后按 STUN/TURN、IPv6 与 P2P/强制中继开关下发 ICE 策略。
-      final pc = await createPeerConnection(session.relayConfig.iceConfiguration());
+      final pc = await createPeerConnection(
+        session.relayConfig.iceConfiguration(),
+      );
       session.pc = pc;
       _bindPeerEvents(session, pc);
       await _attachStream(pc, stream);
@@ -325,14 +340,27 @@ class MirrorServer {
           return null;
         }
       }
-      final stream = await navigator.mediaDevices.getDisplayMedia({
-        'video': {
-          'mandatory': {'frameRate': 30},
-          // 桌面端把鼠标指针合成进画面，远程观看/操作演示更直观
-          'cursor': 'always',
-        },
-        'audio': false,
-      });
+      // Windows / Linux 桌面端：先刷新桌面屏幕源列表再请求捕获。
+      // Windows 版 flutter_webrtc 不会自动枚举桌面源，直接 getDisplayMedia 会报
+      // “source not found!” 导致电脑端无法申请录屏/无法进入实时监控。
+      String? desktopSourceId;
+      if (Platform.isWindows || Platform.isLinux) {
+        desktopSourceId = await _resolveDesktopScreenSource();
+        if (epoch != _captureEpoch) return null;
+      }
+      MediaStream stream;
+      try {
+        stream = await _requestDisplayStream(desktopSourceId);
+      } catch (firstError) {
+        if (!(Platform.isWindows || Platform.isLinux)) rethrow;
+        // 首次启动偶发桌面源尚未就绪/显示器切换：刷新源列表后再重试一次。
+        debugPrint('ET Mirror: 首次请求桌面捕获失败，准备重试: $firstError');
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (epoch != _captureEpoch) return null;
+        desktopSourceId = await _resolveDesktopScreenSource();
+        if (epoch != _captureEpoch) return null;
+        stream = await _requestDisplayStream(desktopSourceId);
+      }
       if (epoch != _captureEpoch) {
         await _disposeStream(stream);
         return null;
@@ -366,17 +394,48 @@ class MirrorServer {
       return stream;
     } catch (e) {
       if (epoch != _captureEpoch) return null;
+      debugPrint('ET Mirror: 屏幕捕获失败: $e');
       phase = ServerPhase.standby;
-      lastError = '无法捕获屏幕';
+      lastError = Platform.isWindows
+          ? '无法申请屏幕录制（请确认已登录 Windows 桌面、屏幕处于点亮状态后重试）'
+          : (Platform.isMacOS ? '无法捕获屏幕（未授权屏幕录制）' : '无法捕获屏幕');
       await onAfterCaptureStopped?.call();
       onNotice?.call(
         Platform.isMacOS
             ? '请到 系统设置 的 隐私与安全性 中开启 屏幕录制 权限'
-            : '屏幕捕获未授权或失败，请点击“开始监控”重新授权',
+            : (Platform.isWindows
+                  ? '电脑端申请录屏失败：请保持已登录桌面，然后点击“开始监控”重试'
+                  : '屏幕捕获未授权或失败，请点击“开始监控”重新授权'),
       );
       _notify();
       return null;
     }
+  }
+
+  /// 枚举桌面屏幕源；Windows 上这一步同时为 flutter_webrtc 填充内部 source 列表，
+  /// 否则后续 getDisplayMedia 会直接报 source not found。
+  Future<String?> _resolveDesktopScreenSource() async {
+    for (var attempt = 0; attempt < 4; attempt++) {
+      try {
+        final sources = await desktopCapturer.getSources(
+          types: desktopScreenSourceTypes,
+          thumbnailSize: ThumbnailSize(1, 1),
+        );
+        final id = pickDesktopScreenSourceId(sources.map((s) => s.id));
+        if (id != null) return id;
+      } catch (e) {
+        debugPrint('ET Mirror: 枚举桌面屏幕源失败(${attempt + 1}/4): $e');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return null;
+  }
+
+  Future<MediaStream> _requestDisplayStream(String? sourceId) {
+    return navigator.mediaDevices.getDisplayMedia({
+      'video': buildDesktopCaptureVideoConstraints(sourceId),
+      'audio': false,
+    });
   }
 
   Future<void> _handleAnswer(SignalingConnection conn, String sdp) async {
@@ -384,10 +443,12 @@ class MirrorServer {
     final pc = session?.pc;
     if (session == null || pc == null) return;
     try {
-      await pc.setRemoteDescription(RTCSessionDescription(
-        sanitizeRemoteSdp(sdp, session.relayConfig),
-        'answer',
-      ));
+      await pc.setRemoteDescription(
+        RTCSessionDescription(
+          sanitizeRemoteSdp(sdp, session.relayConfig),
+          'answer',
+        ),
+      );
       session.remoteReady = true;
       // 补加先到的 ICE 候选放到后台，不阻塞信令循环
       unawaited(_drainIce(session));

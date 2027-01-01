@@ -89,15 +89,18 @@ class MirrorClient {
 
   /// 建立到服务端的 WebSocket 连接；服务端刚启动或网络短暂抖动导致的
   /// “连接被拒绝”会自动重试一次，避免用户手动返回重来。
-  Future<WebSocket> _openSocket(ServerInfo info, RelayConfig relayConfig) async {
+  Future<WebSocket> _openSocket(
+    ServerInfo info,
+    RelayConfig relayConfig,
+  ) async {
     if (info.remote) {
       if (!relayConfig.isConfigured) {
         throw _RelayConnectException('尚未配置连接中继器，请先到设置中填写中继服务器与 Key');
       }
       Future<WebSocket> once() => WebSocket.connect(
-            relayConfig.clientWsUri().toString(),
-            headers: {'x-et-key': relayConfig.key},
-          ).timeout(const Duration(seconds: 6));
+        relayConfig.clientWsUri().toString(),
+        headers: {'x-et-key': relayConfig.key},
+      ).timeout(const Duration(seconds: 6));
       try {
         return await once();
       } on SocketException {
@@ -118,8 +121,9 @@ class MirrorClient {
         throw _RelayConnectException('中继配置格式不正确，请检查 Key 或服务器地址');
       }
     }
-    Future<WebSocket> once() => WebSocket.connect('ws://${info.ip}:${info.wsPort}')
-        .timeout(const Duration(seconds: 6));
+    Future<WebSocket> once() =>
+        WebSocket.connect('ws://${info.ip}:${info.wsPort}')
+            .timeout(const Duration(seconds: 6));
     try {
       return await once();
     } on SocketException {
@@ -134,17 +138,22 @@ class MirrorClient {
     String code, {
     String deviceName = 'ET 客户端',
     RelayConfig relayConfig = RelayConfig.empty,
+    bool viaQr = false,
   }) async {
     await disconnect(silent: true);
     final session = ++_session;
     _setPhase(ClientPhase.connecting, null);
-    final endpoint = info.remote ? '远程设备 ${info.id}' : '${info.ip}:${info.wsPort}';
+    final endpoint = info.remote
+        ? '远程设备 ${info.id}'
+        : '${info.ip}:${info.wsPort}';
     _activeRelayConfig = info.remote ? relayConfig : RelayConfig.empty;
     try {
       // 渲染器后台预热，WebSocket 建连不被它拖慢；onTrack 前会再等待其就绪
       unawaited(prepare().then<void>((_) {}, onError: (_) {}));
-      final ws = await _openSocket(info, _activeRelayConfig)
-          .timeout(const Duration(seconds: 8));
+      final ws = await _openSocket(
+        info,
+        _activeRelayConfig,
+      ).timeout(const Duration(seconds: 8));
       if (session != _session) {
         await ws.close();
         return;
@@ -155,12 +164,16 @@ class MirrorClient {
         // 告知中继服务器把本连接转发到目标服务端（远程 ID）
         ws.add(jsonEncode({'op': 'connect', 'target': info.id}));
       }
-      // 发送配对请求：配对码由服务端校验，device 用于服务端确认框展示来源
-      ws.add(jsonEncode({
-        'op': Ops.pair,
-        'code': code,
-        'device': deviceName,
-      }));
+      // 发送配对请求：配对码由服务端校验；via=qr 表示扫码（服务端自动放行），
+      // via=lan 表示局域网搜索（服务端弹确认框）；device 用于展示来源设备。
+      ws.add(
+        jsonEncode({
+          'op': Ops.pair,
+          'code': code,
+          'device': deviceName,
+          'via': viaQr ? Ops.pairViaQr : Ops.pairViaLan,
+        }),
+      );
       ws.listen(
         (raw) => _onRaw(session, raw),
         onDone: () => _onSocketDone(session),
@@ -189,7 +202,10 @@ class MirrorClient {
       }
     } catch (_) {
       if (session == _session) {
-        _fail(info.remote ? '中继连接失败（$endpoint）' : '连接失败（$endpoint）', hard: true);
+        _fail(
+          info.remote ? '中继连接失败（$endpoint）' : '连接失败（$endpoint）',
+          hard: true,
+        );
       }
     }
   }
@@ -212,7 +228,9 @@ class MirrorClient {
         _fail(
           m['reason'] == 'replaced'
               ? '远程服务端已被同一 ID 的另一台设备顶替'
-              : (phase == ClientPhase.streaming ? '服务端已结束共享' : '远程服务端不在线，请确认服务端已启动并连接了相同的中继器'),
+              : (phase == ClientPhase.streaming
+                    ? '服务端已结束共享'
+                    : '远程服务端不在线，请确认服务端已启动并连接了相同的中继器'),
           hard: true,
         );
       } else if (relay == 'error') {
@@ -274,7 +292,9 @@ class MirrorClient {
     // 渲染器初始化与 PeerConnection 创建并行，尽快进入 answer 协商
     Future<void>? prepareFuture = prepare();
     // 未配置中继时为局域网直连（空 iceServers）；远程时按中继配置下发 STUN/TURN 策略
-    final pcFuture = createPeerConnection(_activeRelayConfig.iceConfiguration());
+    final pcFuture = createPeerConnection(
+      _activeRelayConfig.iceConfiguration(),
+    );
     try {
       await prepareFuture;
     } catch (_) {
@@ -318,20 +338,21 @@ class MirrorClient {
       final c = candidate.candidate;
       if (c == null || c.isEmpty) return;
       if (!allowIceCandidate(c, _activeRelayConfig)) return;
-      _ws?.add(jsonEncode({
-        'op': Ops.ice,
-        'candidate': c,
-        'sdpMid': candidate.sdpMid,
-        'sdpMLineIndex': candidate.sdpMLineIndex,
-      }));
+      _ws?.add(
+        jsonEncode({
+          'op': Ops.ice,
+          'candidate': c,
+          'sdpMid': candidate.sdpMid,
+          'sdpMLineIndex': candidate.sdpMLineIndex,
+        }),
+      );
     };
     pc.onConnectionState = (state) {
       if (session != _session) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _setPhase(ClientPhase.streaming, null);
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-          state ==
-              RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+          state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
         _fail('连接已中断', hard: true);
       }
     };
@@ -342,10 +363,12 @@ class MirrorClient {
     final pc = _pc;
     if (pc == null || session != _session) return;
     try {
-      await pc.setRemoteDescription(RTCSessionDescription(
-        sanitizeRemoteSdp(sdp, _activeRelayConfig),
-        'offer',
-      ));
+      await pc.setRemoteDescription(
+        RTCSessionDescription(
+          sanitizeRemoteSdp(sdp, _activeRelayConfig),
+          'offer',
+        ),
+      );
       _remoteReady = true;
       // 先回 answer、再后台补加先到的 ICE，减少一轮协商等待
       final answer = await pc.createAnswer();
@@ -377,10 +400,7 @@ class MirrorClient {
   void _onSocketDone(int session) {
     if (session != _session) return;
     if (phase == ClientPhase.failed) return;
-    _fail(
-      phase == ClientPhase.streaming ? '连接已断开' : '服务端已关闭连接',
-      hard: true,
-    );
+    _fail(phase == ClientPhase.streaming ? '连接已断开' : '服务端已关闭连接', hard: true);
   }
 
   void _fail(String message, {bool hard = false}) {
@@ -467,7 +487,8 @@ class MirrorClient {
               if (localId is String) selectedCandidateId = localId;
             }
           }
-        } else if (r.type == 'local-candidate' || r.type == 'remote-candidate') {
+        } else if (r.type == 'local-candidate' ||
+            r.type == 'remote-candidate') {
           final ct = v['candidateType'];
           if (ct is String) candidateTypes[r.id] = ct;
         }

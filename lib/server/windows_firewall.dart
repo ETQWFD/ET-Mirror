@@ -5,7 +5,7 @@ import 'dart:io';
 ///
 /// 手机客户端能通过 UDP 发现服务端却无法建立 TCP 45679 连接，最常见原因就是
 /// Windows 防火墙丢弃了入站 TCP（尤其是便携版 / 首次运行没点“允许访问”）。
-/// 安装版在安装时由 Inno Setup 以管理员权限写入规则；便携版与首次运行的开发版
+/// 安装版在安装时由 NSIS 安装程序以管理员权限写入规则；便携版与首次运行的开发版
 /// 在这里检测规则，缺失时自动尝试添加，必要时弹一次 UAC 请求管理员放行。
 class WindowsFirewall {
   WindowsFirewall._();
@@ -13,7 +13,7 @@ class WindowsFirewall {
   static const int tcpPort = 45679;
   static const int udpPort = 45678;
 
-  // 规则名刻意只用 ASCII 且不含空格，避免 netsh / PowerShell / Inno 引号转义问题。
+  // 规则名刻意只用 ASCII 且不含空格，避免 netsh / PowerShell / NSIS 引号转义问题。
   static const String tcpRule = 'ETOS-Mirror-Server-TCP-45679';
   static const String udpRule = 'ETOS-Mirror-Server-UDP-45678';
 

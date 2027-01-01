@@ -1,4 +1,4 @@
-# ET Relay 自部署中继服务器（ET Mirror v1.2.0）
+# ET Relay 自部署中继服务器（ET Mirror v1.2.1）
 
 ET Mirror 默认**不配置中继**，只支持同一局域网内直连。配置“连接中继器”后，服务端（手机/电脑发送端）与客户端（观看端）可以通过你自己的公网服务器跨网络观看实时画面。
 
@@ -50,7 +50,7 @@ sudo bash deploy_relay.sh --key "你的随机密钥至少8位" --host "relay.exa
 
 ## 二、Windows 服务器部署中继
 
-仓库 Release `relay-v1.2.0` 提供 `et-relay-server-windows-x64.exe`。
+仓库 Release `relay-v1.2.1` 提供 `et-relay-server-windows-x64.exe`。
 
 ```powershell
 .\et-relay-server-windows-x64.exe --key "你的随机密钥至少8位" --port 45680
@@ -127,7 +127,7 @@ tail -n 100 /var/log/turnserver.log
 预期 `/health` 返回示例：
 
 ```json
-{"ok":true,"service":"et-relay","name":"ET Relay","version":"1.2.0","protocol":1,"stunPort":3478,"turnPort":3478,"devices":0,"sessions":0}
+{"ok":true,"service":"et-relay","name":"ET Relay","version":"1.2.1","protocol":1,"stunPort":3478,"turnPort":3478,"devices":0,"sessions":0}
 ```
 
 ## 六、协议与安全说明

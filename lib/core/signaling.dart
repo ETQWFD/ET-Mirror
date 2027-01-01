@@ -10,8 +10,8 @@ class SignalingConnection {
     required this.id,
     required this.socket,
     required this.remoteIp,
-  })  : relaySend = null,
-        relayClose = null;
+  }) : relaySend = null,
+       relayClose = null;
 
   /// 虚拟连接：用于中继模式，底层复用一条到中继服务器的 WebSocket，
   /// 每条逻辑连接以 cid 区分，对外与直连 WebSocket 行为一致。
@@ -20,9 +20,9 @@ class SignalingConnection {
     required this.remoteIp,
     required void Function(Map<String, dynamic> message) onSend,
     required Future<void> Function() onClose,
-  })  : socket = null,
-        relaySend = onSend,
-        relayClose = onClose;
+  }) : socket = null,
+       relaySend = onSend,
+       relayClose = onClose;
 
   final String id;
   final WebSocket? socket;
@@ -32,6 +32,9 @@ class SignalingConnection {
 
   /// 客户端自报的设备名，在 pair 消息中携带。
   String device = '';
+
+  /// 配对来源：`qr` 表示扫码（自动放行），`lan` 表示局域网搜索（需配对码 + 用户确认）。
+  String pairVia = Ops.pairViaLan;
 
   /// 是否已经通过配对确认。
   bool paired = false;
@@ -93,6 +96,9 @@ Future<void> dispatchSignalingRaw(
       final code = '${m['code'] ?? ''}'.trim();
       final device = '${m['device'] ?? ''}'.trim();
       conn.device = device.isEmpty ? '未知设备' : device;
+      conn.pairVia = '${m['via'] ?? ''}'.toLowerCase() == Ops.pairViaQr
+          ? Ops.pairViaQr
+          : Ops.pairViaLan;
       await onPair?.call(conn, code, conn.device);
       break;
     case Ops.answer:
@@ -114,9 +120,18 @@ Future<void> dispatchSignalingRaw(
 }
 
 typedef PairHandler = Future<void> Function(
-    SignalingConnection conn, String code, String device);
-typedef SdpHandler = Future<void> Function(SignalingConnection conn, String sdp);
-typedef IceHandler = Future<void> Function(SignalingConnection conn, IcePayload ice);
+  SignalingConnection conn,
+  String code,
+  String device,
+);
+typedef SdpHandler = Future<void> Function(
+  SignalingConnection conn,
+  String sdp,
+);
+typedef IceHandler = Future<void> Function(
+  SignalingConnection conn,
+  IcePayload ice,
+);
 typedef DisconnectHandler = Future<void> Function(SignalingConnection conn);
 
 /// WebSocket 信令服务端（端口 45679，JSON 文本帧）。

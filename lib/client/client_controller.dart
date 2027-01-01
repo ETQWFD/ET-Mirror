@@ -69,12 +69,16 @@ class ClientState {
     return ClientState(
       servers: servers ?? this.servers,
       phase: phase ?? this.phase,
-      roomName: identical(roomName, _unset) ? this.roomName : roomName as String?,
+      roomName: identical(roomName, _unset)
+          ? this.roomName
+          : roomName as String?,
       error: identical(error, _unset) ? this.error : error as String?,
       stats: identical(stats, _unset) ? this.stats : stats as VideoStats?,
       remoteServers: remoteServers ?? this.remoteServers,
       relayConfig: relayConfig ?? this.relayConfig,
-      relayError: identical(relayError, _unset) ? this.relayError : relayError as String?,
+      relayError: identical(relayError, _unset)
+          ? this.relayError
+          : relayError as String?,
     );
   }
 }
@@ -155,7 +159,9 @@ class ClientController extends Notifier<ClientState> {
     state = state.copyWith(
       relayConfig: _relayConfig,
       relayError: null,
-      remoteServers: _relayConfig.isConfigured ? state.remoteServers : const <ServerInfo>[],
+      remoteServers: _relayConfig.isConfigured
+          ? state.remoteServers
+          : const <ServerInfo>[],
     );
     _startRemotePolling();
   }
@@ -176,7 +182,10 @@ class ClientController extends Notifier<ClientState> {
       final req = await http.getUrl(uri).timeout(const Duration(seconds: 6));
       req.headers.set('x-et-key', cfg.key);
       final resp = await req.close().timeout(const Duration(seconds: 6));
-      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 6));
+      final body = await resp
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 6));
       if (resp.statusCode == 401 || resp.statusCode == 403) {
         throw _RelayPollError('中继 Key 不正确，请检查设置');
       }
@@ -192,23 +201,29 @@ class ClientController extends Notifier<ClientState> {
           final id = '${item['id'] ?? ''}'.trim();
           if (id.isEmpty) continue;
           final name = '${item['name'] ?? ''}'.trim();
-          servers.add(ServerInfo(
-            id: id,
-            name: name.isEmpty ? 'ET Mirror 服务端' : name,
-            ip: '',
-            wsPort: cfg.relayWsUri().port,
-            remote: true,
-          ));
+          servers.add(
+            ServerInfo(
+              id: id,
+              name: name.isEmpty ? 'ET Mirror 服务端' : name,
+              ip: '',
+              wsPort: cfg.relayWsUri().port,
+              remote: true,
+            ),
+          );
         }
       }
       if (cfg.encode() != _relayConfig.encode()) return;
       state = state.copyWith(remoteServers: servers, relayError: null);
     } on _RelayPollError catch (e) {
-      state = state.copyWith(remoteServers: const <ServerInfo>[], relayError: e.message);
+      state = state.copyWith(
+        remoteServers: const <ServerInfo>[],
+        relayError: e.message,
+      );
     } catch (_) {
       state = state.copyWith(
         remoteServers: const <ServerInfo>[],
-        relayError: '无法连接中继服务器（${cfg.idServer.trim().isEmpty ? cfg.relayServer : cfg.idServer}）',
+        relayError:
+            '无法连接中继服务器（${cfg.idServer.trim().isEmpty ? cfg.relayServer : cfg.idServer}）',
       );
     } finally {
       http?.close(force: true);
@@ -311,7 +326,11 @@ class ClientController extends Notifier<ClientState> {
   }
 
   /// 连接指定房间并配对。
-  Future<void> connect(ServerInfo info, String code) async {
+  Future<void> connect(
+    ServerInfo info,
+    String code, {
+    bool viaQr = false,
+  }) async {
     final fallback = Platform.isAndroid ? '安卓客户端' : 'ET 客户端';
     final device = LocalInfo.deviceName(fallback: fallback);
     state = state.copyWith(roomName: info.name, error: null, stats: null);
@@ -320,6 +339,7 @@ class ClientController extends Notifier<ClientState> {
       code,
       deviceName: device,
       relayConfig: _relayConfig,
+      viaQr: viaQr,
     );
   }
 
@@ -332,14 +352,11 @@ class ClientController extends Notifier<ClientState> {
         break;
       }
     }
-    final info = found ??
-        ServerInfo(
-          id: qr.id,
-          name: '扫码设备',
-          ip: qr.ip,
-          wsPort: qr.port,
-        );
-    await connect(info, qr.code);
+    final info =
+        found ??
+        ServerInfo(id: qr.id, name: '扫码设备', ip: qr.ip, wsPort: qr.port);
+    // 二维码已携带配对码：直接连接并标记 via=qr，服务端收到后自动放行、无需人工确认。
+    await connect(info, qr.code, viaQr: true);
   }
 
   /// 断开当前连接，回到设备列表。
@@ -364,7 +381,6 @@ class ClientController extends Notifier<ClientState> {
     }
   }
 }
-
 
 class _RelayPollError implements Exception {
   _RelayPollError(this.message);

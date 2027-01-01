@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-VERSION="1.2.0"
+VERSION="1.2.1"
 ARCH="amd64"
 DIST="$ROOT/dist/linux"
 FLUTTER_BIN="${FLUTTER_BIN:-/home/user/dev/flutter/bin/flutter}"

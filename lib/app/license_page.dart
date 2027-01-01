@@ -8,7 +8,7 @@ import 'theme.dart';
 const String kLicenseText = '''
 【ET Mirror 软件许可协议与免责声明】
 
-版本：1.2.0
+版本：1.2.1
 生效日期：2027 年 1 月 1 日
 版权所有 © 2027 ETOS。保留所有权利。
 

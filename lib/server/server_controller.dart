@@ -18,11 +18,7 @@ import 'windows_firewall.dart';
 
 /// 等待服务端用户确认的配对请求。
 class PairPrompt {
-  PairPrompt({
-    required this.device,
-    required this.code,
-    required this.ip,
-  });
+  PairPrompt({required this.device, required this.code, required this.ip});
 
   final String device;
   final String code;
@@ -54,16 +50,16 @@ class ServerState {
   });
 
   factory ServerState.initial() => const ServerState(
-        id: '',
-        roomName: 'ETOS Mirror',
-        pairCode: '----',
-        localIp: '0.0.0.0',
-        wsPort: EtPorts.signaling,
-        phase: ServerPhase.standby,
-        connectedCount: 0,
-        pairedCount: 0,
-        viewers: <String>[],
-      );
+    id: '',
+    roomName: 'ETOS Mirror',
+    pairCode: '----',
+    localIp: '0.0.0.0',
+    wsPort: EtPorts.signaling,
+    phase: ServerPhase.standby,
+    connectedCount: 0,
+    pairedCount: 0,
+    viewers: <String>[],
+  );
 
   final String id;
   final String roomName;
@@ -126,7 +122,9 @@ class ServerState {
       firewallBlocked: firewallBlocked ?? this.firewallBlocked,
       relayConfig: relayConfig ?? this.relayConfig,
       relayPhase: relayPhase ?? this.relayPhase,
-      relayError: identical(relayError, _unset) ? this.relayError : relayError as String?,
+      relayError: identical(relayError, _unset)
+          ? this.relayError
+          : relayError as String?,
       relayDeviceId: relayDeviceId ?? this.relayDeviceId,
     );
   }
@@ -142,11 +140,15 @@ class ServerController extends Notifier<ServerState> {
   bool _booted = false;
   bool _disposed = false;
 
+  /// 局域网配对确认队列：多台客户端同时请求时不互相覆盖，逐台弹框确认。
+  final List<PairPrompt> _promptQueue = <PairPrompt>[];
+
   @override
   ServerState build() {
     _disposed = false;
     ref.onDispose(() {
       _disposed = true;
+      _denyAllPrompts();
       _server?.dispose();
       _server = null;
     });
@@ -175,14 +177,21 @@ class ServerController extends Notifier<ServerState> {
     var id = prefs?.getString('server_id') ?? '';
     if (id.isEmpty) {
       id = const Uuid().v4();
-      unawaited(prefs?.setString('server_id', id).then((_) {}, onError: (_) {}));
+      unawaited(
+        prefs?.setString('server_id', id).then((_) {}, onError: (_) {}),
+      );
     }
     final roomName = prefs?.getString('room_name') ?? 'ETOS Mirror';
     var relayId = prefs?.getString('relay_device_id') ?? '';
     if (!RegExp(r'^\d{9}$').hasMatch(relayId)) {
       final rnd = Random.secure();
-      relayId = '${1 + rnd.nextInt(9)}${List.generate(8, (_) => rnd.nextInt(10)).join()}';
-      unawaited(prefs?.setString('relay_device_id', relayId).then((_) {}, onError: (_) {}));
+      relayId =
+          '${1 + rnd.nextInt(9)}${List.generate(8, (_) => rnd.nextInt(10)).join()}';
+      unawaited(
+        prefs
+            ?.setString('relay_device_id', relayId)
+            .then((_) {}, onError: (_) {}),
+      );
     }
     _relayDeviceId = relayId;
     final relayConfig = RelayConfig.load(prefs);
@@ -206,9 +215,7 @@ class ServerController extends Notifier<ServerState> {
         }
         if (!granted) {
           if (!_disposed) {
-            state = state.copyWith(
-              notice: '未授权屏幕录制，实时监控未启动；点击“开始监控”可重新授权',
-            );
+            state = state.copyWith(notice: '未授权屏幕录制，实时监控未启动；点击“开始监控”可重新授权');
           }
           return false;
         }
@@ -238,11 +245,13 @@ class ServerController extends Notifier<ServerState> {
     _sync();
 
     // 非阻塞注册到中继服务器；未配置时保持仅局域网模式。
-    unawaited(server.configureRelay(
-      config: relayConfig,
-      deviceId: relayId,
-      deviceName: roomName,
-    ));
+    unawaited(
+      server.configureRelay(
+        config: relayConfig,
+        deviceId: relayId,
+        deviceName: roomName,
+      ),
+    );
 
     // 启动后自动进入“实时监控”：无需等待客户端连接即开始捕获屏幕。
     Future<void>.delayed(const Duration(milliseconds: 350), () {
@@ -271,28 +280,53 @@ class ServerController extends Notifier<ServerState> {
       relayConfig: server.relayConfig,
       relayPhase: server.relayPhase,
       relayError: server.relayError,
-      relayDeviceId: server.relayDeviceId.isEmpty ? state.relayDeviceId : server.relayDeviceId,
+      relayDeviceId: server.relayDeviceId.isEmpty
+          ? state.relayDeviceId
+          : server.relayDeviceId,
     );
   }
 
   Future<bool> _confirmPair(String device, String code, String remoteIp) {
+    if (_disposed) return Future<bool>.value(false);
     final prompt = PairPrompt(
       device: device,
       code: code,
       ip: remoteIp.trim().isEmpty ? state.localIp : remoteIp.trim(),
     );
-    state = state.copyWith(prompt: prompt);
+    _promptQueue.add(prompt);
+    // 当前没有正在展示的确认框时才更新 state.prompt；否则排队等待，
+    // 等上一个确认完成后自动展示下一个，保证多台局域网设备同时配对不丢请求。
+    if (state.prompt == null) {
+      state = state.copyWith(prompt: prompt);
+    }
     return prompt.completer.future;
   }
 
-  /// 用户在确认框上做出选择。
-  void resolvePrompt(bool approve) {
-    final prompt = state.prompt;
-    if (prompt == null) return;
-    state = state.copyWith(prompt: null);
+  void _completePrompt(PairPrompt prompt, bool approve) {
     if (!prompt.completer.isCompleted) {
       prompt.completer.complete(approve);
     }
+  }
+
+  void _denyAllPrompts() {
+    final pending = List<PairPrompt>.from(_promptQueue);
+    _promptQueue.clear();
+    for (final p in pending) {
+      _completePrompt(p, false);
+    }
+  }
+
+  /// 用户在确认框上做出选择：放行/拒绝当前请求，并继续展示队列中的下一台设备。
+  void resolvePrompt(bool approve) {
+    if (_promptQueue.isEmpty) {
+      if (state.prompt != null) state = state.copyWith(prompt: null);
+      return;
+    }
+    final prompt = _promptQueue.removeAt(0);
+    _completePrompt(prompt, approve);
+    state = state.copyWith(
+      prompt: _promptQueue.isEmpty ? null : _promptQueue.first,
+    );
   }
 
   /// 刷新 4 位配对码，二维码随之更新。
@@ -341,11 +375,8 @@ class ServerController extends Notifier<ServerState> {
 
   /// 停止共享：断开全部客户端、结束屏幕捕获并回到待机界面。
   Future<void> stopSharing() async {
-    final prompt = state.prompt;
-    if (prompt != null) {
-      state = state.copyWith(prompt: null);
-      if (!prompt.completer.isCompleted) prompt.completer.complete(false);
-    }
+    _denyAllPrompts();
+    state = state.copyWith(prompt: null);
     await _server?.stopSharing();
     _sync();
   }
@@ -368,7 +399,11 @@ class ServerController extends Notifier<ServerState> {
     if (tcpOk) return;
     final asked = _prefs?.getBool('win_firewall_prompted') ?? false;
     if (promptOnce && !asked) {
-      unawaited(_prefs?.setBool('win_firewall_prompted', true).then((_) {}, onError: (_) {}));
+      unawaited(
+        _prefs
+            ?.setBool('win_firewall_prompted', true)
+            .then((_) {}, onError: (_) {}),
+      );
       await fixWindowsFirewall();
     }
   }

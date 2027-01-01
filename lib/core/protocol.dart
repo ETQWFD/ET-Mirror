@@ -14,7 +14,9 @@ class EtPorts {
 ///   C -> 广播 `ET_DISCOVER`
 ///   S -> 单播 `{"t":"ET_ANNOUNCE","id":"<uuid>","name":"<房间名>","wsPort":45679}`
 /// 信令阶段（WebSocket JSON 文本帧）：
-///   C -> S `{"op":"pair","code":"1234","device":"<设备名>"}`
+///   C -> S `{"op":"pair","code":"1234","device":"<设备名>","via":"qr"|"lan"}`
+///     - `via:"qr"`：扫码配对，二维码自带配对码，服务端自动放行、不弹确认框
+///     - `via:"lan"`（或缺省）：局域网搜索配对，必须校验配对码并由服务端用户确认
 ///   S -> C `{"op":"pair_denied","reason":"..."}` / `{"op":"pair_ok"}`
 ///   S -> C `{"op":"offer","sdp":"..."}`
 ///   C -> S `{"op":"answer","sdp":"..."}`
@@ -23,6 +25,8 @@ class Ops {
   static const String discover = 'ET_DISCOVER';
   static const String announce = 'ET_ANNOUNCE';
   static const String pair = 'pair';
+  static const String pairViaQr = 'qr';
+  static const String pairViaLan = 'lan';
   static const String pairOk = 'pair_ok';
   static const String pairDenied = 'pair_denied';
   static const String offer = 'offer';
@@ -89,22 +93,21 @@ class ServerInfo {
   final DateTime lastSeen;
 
   /// 设备列表下方展示的地址说明。
-  String get addressLabel =>
-      remote ? '远程设备 · 中继 ID $id' : '$ip:$wsPort';
+  String get addressLabel => remote ? '远程设备 · 中继 ID $id' : '$ip:$wsPort';
 
   factory ServerInfo.fromJson(Map<String, dynamic> j, String ip) => ServerInfo(
-        id: '${j['id']}',
-        name: '${j['name'] ?? ''}',
-        ip: ip,
-        wsPort: (j['wsPort'] as num?)?.toInt() ?? EtPorts.signaling,
-      );
+    id: '${j['id']}',
+    name: '${j['name'] ?? ''}',
+    ip: ip,
+    wsPort: (j['wsPort'] as num?)?.toInt() ?? EtPorts.signaling,
+  );
 
   Map<String, dynamic> toAnnounceJson() => {
-        't': Ops.announce,
-        'id': id,
-        'name': name,
-        'wsPort': wsPort,
-      };
+    't': Ops.announce,
+    'id': id,
+    'name': name,
+    'wsPort': wsPort,
+  };
 
   @override
   bool operator ==(Object other) =>
@@ -121,11 +124,7 @@ class ServerInfo {
 
 /// WebSocket ICE 消息负载。
 class IcePayload {
-  const IcePayload({
-    required this.candidate,
-    this.sdpMid,
-    this.sdpMLineIndex,
-  });
+  const IcePayload({required this.candidate, this.sdpMid, this.sdpMLineIndex});
 
   final String candidate;
   final String? sdpMid;
@@ -144,11 +143,11 @@ class IcePayload {
   }
 
   Map<String, dynamic> toJson() => {
-        'op': Ops.ice,
-        'candidate': candidate,
-        'sdpMid': sdpMid,
-        'sdpMLineIndex': sdpMLineIndex,
-      };
+    'op': Ops.ice,
+    'candidate': candidate,
+    'sdpMid': sdpMid,
+    'sdpMLineIndex': sdpMLineIndex,
+  };
 }
 
 /// 生成随机 4 位配对码（1000 - 9999）。
@@ -162,7 +161,7 @@ String pairReasonText(String? reason) {
     case 'user_denied':
       return '服务端已拒绝';
     case 'capture_failed':
-      return '服务端录屏失败';
+      return '服务端录屏失败，请在服务端点击“开始监控”重新获取屏幕画面';
     case 'timeout':
       return '连接超时';
     case 'refused':
