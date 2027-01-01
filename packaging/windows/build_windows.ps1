@@ -46,8 +46,9 @@ $manifest = @"
   </compatibility>
 </assembly>
 "@
-$utf8Bom = New-Object System.Text.UTF8Encoding($true)
-[IO.File]::WriteAllText((Join-Path $root 'windows\runner\runner.exe.manifest'), $manifest, $utf8Bom)
+# 必须以无 BOM UTF-8 写入，否则 CI 的 mt.exe 合并清单会报 LNK1327。
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllText((Join-Path $root 'windows\runner\runner.exe.manifest'), $manifest, $utf8NoBom)
 
 # 按角色写入 Windows 可执行文件图标（服务端=手机发送信号，客户端=信号接收）
 $roleIcon = Join-Path $root "assets\icons\windows\$Role.ico"
