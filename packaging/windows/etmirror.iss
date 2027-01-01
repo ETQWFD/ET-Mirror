@@ -61,7 +61,7 @@ VersionInfoCompany=ETOS
 VersionInfoCopyright=Copyright (C) 2027 ETOS
 
 [Languages]
-Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"; Flags: skipifmissing
+Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
