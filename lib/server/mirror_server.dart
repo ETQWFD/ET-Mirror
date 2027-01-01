@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../core/discovery.dart';
 import '../core/protocol.dart';
 import '../core/signaling.dart';
+import '../core/webrtc_tuning.dart';
 
 enum ServerPhase { standby, starting, sharing }
 
@@ -78,6 +79,8 @@ class MirrorServer {
   void _notify() => onChanged?.call();
 
   Future<void> start() async {
+    // 兜底：若入口 main() 尚未调用，确保在首个 PeerConnection 前设置好低延迟参数
+    await ensureLowLatencyWebRtc();
     // 1. 先启动 WebSocket 信令监听：确保客户端“发现即可连接”，
     //    避免 UDP 发现先应答、信令端口尚未 bind 导致的连接被拒绝/超时窗口。
     final signaling = SignalingServer()
@@ -174,6 +177,8 @@ class MirrorServer {
       });
       await pc.setLocalDescription(offer);
       conn.sendOp(Ops.offer, {'sdp': offer.sdp});
+      // 发送端编码参数放在 offer 发出后异步应用，不再阻塞首轮协商
+      unawaited(_applySenderTuning(pc));
       _notify();
     } catch (e) {
       lastError = '启动推流失败：$e';
@@ -187,7 +192,8 @@ class MirrorServer {
   }
 
   /// 把屏幕轨道加到 PeerConnection，并显式配置发送端编码参数：
-  /// - 帧率上限 30fps、码率上限 6Mbps、最低 512kbps，避免画面被压到极低帧率；
+  /// - 帧率上限 30fps、码率上限 2Mbps、最低 128kbps：局域网投屏足够清晰，
+  ///   同时避免 6Mbps 峰值把 Wi-Fi/手机热点上行缓冲塞满造成越传越慢；
   /// - 降级策略 maintain-framerate：网络抖动时优先保持帧率（实时性），
   ///   必要时降低分辨率而不是把画面卡住。
   Future<void> _attachStream(RTCPeerConnection pc, MediaStream stream) async {
@@ -203,8 +209,8 @@ class MirrorServer {
             sendEncodings: <RTCRtpEncoding>[
               RTCRtpEncoding(
                 maxFramerate: 30,
-                maxBitrate: 6 * 1024 * 1024,
-                minBitrate: 512 * 1024,
+                maxBitrate: _maxVideoBitrate,
+                minBitrate: _minVideoBitrate,
                 priority: RTCPriorityType.high,
                 networkPriority: RTCPriorityType.high,
               ),
@@ -221,6 +227,13 @@ class MirrorServer {
         await pc.addTrack(track, stream);
       }
     }
+  }
+
+  static const int _maxVideoBitrate = 2 * 1024 * 1024;
+  static const int _minVideoBitrate = 128 * 1024;
+
+  /// 在 offer 发出后补设降级策略与编码参数（不阻塞建连；个别平台不支持则忽略）。
+  Future<void> _applySenderTuning(RTCPeerConnection pc) async {
     try {
       for (final sender in await pc.getSenders()) {
         final params = sender.parameters;
@@ -228,8 +241,8 @@ class MirrorServer {
         if (encodings == null || encodings.isEmpty) continue;
         final e = encodings.first;
         e.maxFramerate ??= 30;
-        e.maxBitrate ??= 6 * 1024 * 1024;
-        e.minBitrate ??= 512 * 1024;
+        e.maxBitrate ??= _maxVideoBitrate;
+        e.minBitrate ??= _minVideoBitrate;
         e.priority = RTCPriorityType.high;
         params.degradationPreference =
             RTCDegradationPreference.MAINTAIN_FRAMERATE;
@@ -333,7 +346,8 @@ class MirrorServer {
     try {
       await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
       session.remoteReady = true;
-      await _drainIce(session);
+      // 补加先到的 ICE 候选放到后台，不阻塞信令循环
+      unawaited(_drainIce(session));
       _notify();
     } catch (_) {
       // 协商失败时等待连接状态回调统一清理

@@ -66,6 +66,9 @@ class ClientController extends Notifier<ClientState> {
   final MirrorClient _client = MirrorClient();
   Timer? _statsTimer;
   bool _booted = false;
+  bool _scanPaused = false;
+  bool _startingScan = false;
+  bool _scanPending = false;
 
   /// 播放渲染器，UI 通过 RTCVideoView 绑定。
   RTCVideoRenderer get renderer => _client.renderer;
@@ -88,16 +91,54 @@ class ClientController extends Notifier<ClientState> {
     _scanner.onChanged = _onServersChanged;
     // 后台预热原生 WebRTC 渲染器，同时启动局域网扫描，二者互不阻塞。
     unawaited(_client.prepare().then<void>((_) {}, onError: (_) {}));
+    await _startScanner();
+  }
+
+  Future<void> _startScanner() async {
+    if (_scanner.isRunning || _startingScan) return;
+    _startingScan = true;
+    _scanPending = false;
     try {
       await _scanner.start();
     } catch (_) {
       // UDP 绑定失败时仍可扫码或手动输入连接
+    } finally {
+      _startingScan = false;
     }
     _onServersChanged();
+    // 启动过程中被暂停又立刻恢复（例如快速重试连接）时补启动一次
+    if (_scanPending && !_scanPaused) {
+      unawaited(_startScanner());
+    }
+  }
+
+  /// 连接/投屏期间暂停每秒广播与网卡刷新，避免和视频流抢网络与主线程。
+  void _pauseScanner() {
+    if (_scanPaused) return;
+    _scanPaused = true;
+    _scanPending = false;
+    unawaited(_scanner.stop());
+    state = state.copyWith(servers: const <ServerInfo>[]);
+  }
+
+  void _resumeScanner() {
+    if (!_scanPaused) return;
+    _scanPaused = false;
+    _scanPending = true;
+    unawaited(_startScanner());
   }
 
   void _onServersChanged() {
     state = state.copyWith(servers: _scanner.servers);
+  }
+
+  bool _sameStats(VideoStats? a, VideoStats? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.width == b.width &&
+        a.height == b.height &&
+        a.fps?.round() == b.fps?.round() &&
+        a.rttMs?.round() == b.rttMs?.round();
   }
 
   void _onClientState(ClientPhase phase, String? message) {
@@ -111,13 +152,21 @@ class ClientController extends Notifier<ClientState> {
       _stopStats();
       state = state.copyWith(stats: null);
     }
+    if (phase == ClientPhase.connecting ||
+        phase == ClientPhase.pairing ||
+        phase == ClientPhase.negotiating ||
+        phase == ClientPhase.streaming) {
+      _pauseScanner();
+    } else if (phase == ClientPhase.failed || phase == ClientPhase.idle) {
+      _resumeScanner();
+    }
   }
 
   void _startStats() {
     _statsTimer?.cancel();
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       final s = await _client.pollStats();
-      if (state.phase == ClientPhase.streaming) {
+      if (state.phase == ClientPhase.streaming && !_sameStats(state.stats, s)) {
         state = state.copyWith(stats: s);
       }
     });
@@ -131,11 +180,10 @@ class ClientController extends Notifier<ClientState> {
   /// 重新扫描局域网。
   Future<void> refresh() async {
     if (state.streaming || state.busy) return;
+    _scanPaused = false;
     await _scanner.stop();
     state = state.copyWith(servers: const <ServerInfo>[]);
-    try {
-      await _scanner.start();
-    } catch (_) {}
+    await _startScanner();
   }
 
   /// 连接指定房间并配对。
@@ -168,6 +216,7 @@ class ClientController extends Notifier<ClientState> {
   /// 断开当前连接，回到设备列表。
   Future<void> disconnect() async {
     await _client.disconnect();
+    _resumeScanner();
     state = state.copyWith(
       roomName: null,
       error: null,

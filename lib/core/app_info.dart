@@ -1,6 +1,6 @@
 /// 应用元信息：版本、品牌、仓库地址与更新清单地址。
 ///
-/// 版本号需与 `pubspec.yaml` 的 `version:` 保持一致（构建脚本同样读取 1.1.1）。
+/// 版本号需与 `pubspec.yaml` 的 `version:` 保持一致（构建脚本同样读取 1.1.2）。
 class AppInfo {
   AppInfo._();
 
@@ -11,10 +11,10 @@ class AppInfo {
   static const String brand = 'ETOS';
 
   /// 当前版本号。
-  static const String version = '1.1.1';
+  static const String version = '1.1.2';
 
   /// 当前构建号（Android versionCode）。
-  static const String buildNumber = '2003';
+  static const String buildNumber = '2004';
 
   /// 版权声明（中文）。
   static const String copyright = '版权所有 © 2027 ETOS 保留所有权利';

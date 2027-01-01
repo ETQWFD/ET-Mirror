@@ -96,8 +96,9 @@ class DiscoveryResponder {
   }
 }
 
-/// 客户端：每秒向广播地址发送 `ET_DISCOVER`，并持续收集 `ET_ANNOUNCE`。
+/// 客户端：启动后立即多轮爆发探测（0/150/400/800ms），之后每秒探测一次。
 ///
+/// 广播目标（网卡枚举）每 15 秒才刷新一次，避免每秒枚举网卡占用主线程；
 /// 超过 [expireAfter] 未再收到某个服务端的回包，就从列表中移除。
 class DiscoveryScanner {
   DiscoveryScanner({this.expireAfter = const Duration(seconds: 6)});
@@ -110,8 +111,14 @@ class DiscoveryScanner {
   RawDatagramSocket? _socket;
   Timer? _probeTimer;
   Timer? _expireTimer;
+  Timer? _targetsTimer;
+  final List<Timer> _burstTimers = [];
   final Map<String, ServerInfo> _servers = {};
   bool _running = false;
+  Future<void>? _starting;
+  List<InternetAddress>? _targets;
+  bool _refreshingTargets = false;
+  int _startEpoch = 0;
 
   bool get isRunning => _running;
 
@@ -124,9 +131,24 @@ class DiscoveryScanner {
     return list;
   }
 
-  Future<void> start() async {
-    if (_running) return;
+  Future<void> start() {
+    if (_running) return Future<void>.value();
+    final pending = _starting;
+    if (pending != null) return pending;
+    final future = _start();
+    _starting = future;
+    return future.whenComplete(() {
+      if (identical(_starting, future)) _starting = null;
+    });
+  }
+
+  Future<void> _start() async {
+    final epoch = ++_startEpoch;
     final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+    if (epoch != _startEpoch) {
+      socket.close();
+      return;
+    }
     socket.broadcastEnabled = true;
     _socket = socket;
     _running = true;
@@ -139,22 +161,65 @@ class DiscoveryScanner {
       },
       onError: (_) {},
     );
-    // 首轮探测异步发出：不阻塞 UI 首帧/扫描启动；局域网回包会通过监听器实时刷新
-    unawaited(_probe());
-    _probeTimer = Timer.periodic(const Duration(seconds: 1), (_) => _probe());
+    // 仅在启动时枚举一次网卡，首轮探测在拷贝完成后立刻发出
+    try {
+      _targets = await broadcastTargets();
+    } catch (_) {
+      _targets = [
+        InternetAddress('255.255.255.255'),
+        InternetAddress('127.0.0.1'),
+      ];
+    }
+    if (!_running || _socket != socket || epoch != _startEpoch) return;
+    _sendProbe(_targets!);
+    // 局域网 UDP 偶发丢包：开局短时间多打几轮，设备几乎瞬间出现
+    for (final ms in const [150, 400, 800]) {
+      _burstTimers.add(Timer(Duration(milliseconds: ms), () {
+        if (_running) _sendProbe(_targets);
+      }));
+    }
+    _probeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_running) unawaited(_probe());
+    });
     _expireTimer = Timer.periodic(const Duration(seconds: 1), (_) => _expire());
+    // 网络切换（Wi-Fi 重连/热点变化）后 15 秒内刷新广播目标
+    _targetsTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_running) unawaited(_refreshTargets());
+    });
   }
 
-  Future<void> _probe() async {
+  void _sendProbe(List<InternetAddress>? targets) {
     final socket = _socket;
-    if (socket == null) return;
+    if (socket == null || targets == null) return;
     final probe = utf8.encode(Ops.discover);
-    for (final addr in await broadcastTargets()) {
+    for (final addr in targets) {
       try {
         socket.send(probe, addr, EtPorts.discovery);
       } catch (_) {
         // 某些网卡不允许广播，跳过即可
       }
+    }
+  }
+
+  Future<void> _probe() async {
+    final targets = _targets;
+    if (targets != null) {
+      _sendProbe(targets);
+      return;
+    }
+    await _refreshTargets();
+  }
+
+  Future<void> _refreshTargets() async {
+    if (_refreshingTargets) return;
+    _refreshingTargets = true;
+    try {
+      final fresh = await broadcastTargets();
+      if (!_running) return;
+      _targets = fresh;
+      _sendProbe(fresh);
+    } finally {
+      _refreshingTargets = false;
     }
   }
 
@@ -188,12 +253,20 @@ class DiscoveryScanner {
 
   Future<void> stop() async {
     _running = false;
+    _startEpoch++;
     _probeTimer?.cancel();
     _probeTimer = null;
     _expireTimer?.cancel();
     _expireTimer = null;
+    _targetsTimer?.cancel();
+    _targetsTimer = null;
+    for (final t in _burstTimers) {
+      t.cancel();
+    }
+    _burstTimers.clear();
     _socket?.close();
     _socket = null;
+    _targets = null;
     _servers.clear();
   }
 }

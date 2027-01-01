@@ -14,13 +14,8 @@
 -dontwarn com.cloudwebrtc.webrtc.**
 -dontwarn org.webrtc.**
 
-# mobile_scanner / MLKit 条码识别
--keep class dev.steenbakker.mobile_scanner.** { *; }
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.** { *; }
--dontwarn dev.steenbakker.mobile_scanner.**
--dontwarn com.google.mlkit.**
--dontwarn com.google.android.gms.**
+# camera（CameraX）与纯 Dart zxing2 扫码：不引入 ML Kit / barhopper 原生库，
+# CameraX 所需规则由其 AAR consumer-rules 提供，无需额外 keep。
 
 # Kotlin 协程与元数据
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod

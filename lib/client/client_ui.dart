@@ -70,7 +70,8 @@ class _ClientPageState extends ConsumerState<ClientPage> {
     // 启动后自动检查更新：只看客户端自己的版本，无更新/已跳过时不打扰
     if (widget.autoCheckUpdate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        Future<void>.delayed(const Duration(seconds: 4), () {
+        // 自动检查更新延后到 10 秒：避开启动/首次配对的高峰，不抢网络
+        Future<void>.delayed(const Duration(seconds: 10), () {
           if (mounted) unawaited(UpdateUi.autoCheck(context, role: 'client'));
         });
       });
@@ -825,10 +826,12 @@ class _PlayerView extends ConsumerWidget {
         fit: StackFit.expand,
         children: [
           Center(
-            child: RTCVideoView(
-              renderer,
-              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-              mirror: false,
+            child: RepaintBoundary(
+              child: RTCVideoView(
+                renderer,
+                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                mirror: false,
+              ),
             ),
           ),
           Positioned(

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/protocol.dart';
+import '../core/webrtc_tuning.dart';
 
 enum ClientPhase { idle, connecting, pairing, negotiating, streaming, failed }
 
@@ -26,6 +27,7 @@ class MirrorClient {
 
   WebSocket? _ws;
   RTCPeerConnection? _pc;
+  Future<void>? _creatingPeer;
   bool _remoteReady = false;
   final List<IcePayload> _pendingIce = [];
 
@@ -69,6 +71,8 @@ class MirrorClient {
   }
 
   Future<void> _initRenderer() async {
+    // 必须早于任何渲染器/PeerConnection 初始化：启用零缓冲播放与 WARP 建连
+    await ensureLowLatencyWebRtc();
     await renderer.initialize();
     _rendererReady = true;
   }
@@ -97,12 +101,9 @@ class MirrorClient {
     _setPhase(ClientPhase.connecting, null);
     final endpoint = '${info.ip}:${info.wsPort}';
     try {
-      // 渲染器初始化与 WebSocket 建连并行，显著缩短点击后的等待时间。
-      final wsFuture = _openSocket(info);
-      // 渲染器初始化失败不应阻止先完成握手；这里吞掉错误，onTrack 前会再次准备
-      final renderFuture = prepare().then<void>((_) {}, onError: (_) {});
-      final ws = await wsFuture;
-      await renderFuture;
+      // 渲染器后台预热，WebSocket 建连不被它拖慢；onTrack 前会再等待其就绪
+      unawaited(prepare().then<void>((_) {}, onError: (_) {}));
+      final ws = await _openSocket(info).timeout(const Duration(seconds: 8));
       if (session != _session) {
         await ws.close();
         return;
@@ -178,27 +179,66 @@ class MirrorClient {
 
   Future<void> _createPeer(int session) async {
     if (_pc != null) return;
+    // pair_ok 与 offer 可能紧挨着到达，合并并发创建，避免建出两条 PeerConnection
+    final pending = _creatingPeer;
+    if (pending != null) {
+      await pending;
+      return;
+    }
+    final future = _doCreatePeer(session);
+    _creatingPeer = future;
     try {
-      await prepare();
-    } catch (_) {}
-    if (session != _session) return;
-    final pc = await createPeerConnection({
+      await future;
+    } finally {
+      if (identical(_creatingPeer, future)) _creatingPeer = null;
+    }
+  }
+
+  Future<void> _doCreatePeer(int session) async {
+    // 渲染器初始化与 PeerConnection 创建并行，尽快进入 answer 协商
+    Future<void>? prepareFuture = prepare();
+    final pcFuture = createPeerConnection({
       // 局域网直连：不配置 STUN/TURN，只使用 host candidate
       'iceServers': <dynamic>[],
       'sdpSemantics': 'unified-plan',
     });
+    try {
+      await prepareFuture;
+    } catch (_) {
+      prepareFuture = null;
+    }
+    RTCPeerConnection? pc;
+    try {
+      pc = await pcFuture;
+    } catch (_) {
+      if (session == _session) {
+        // 不能在这里直接 await _release（会等待本 Future 自身），先置失败再异步清理
+        _setPhase(ClientPhase.failed, '无法初始化投屏引擎');
+        unawaited(_release());
+      }
+      return;
+    }
     if (session != _session) {
       await pc.close();
       return;
     }
     _pc = pc;
 
-    // 收到远端视频轨道后交给渲染器
-    pc.onTrack = (event) {
+    // 收到远端视频轨道后交给渲染器（确保渲染器已初始化）
+    pc.onTrack = (event) async {
       if (session != _session) return;
-      if (event.streams.isNotEmpty) {
-        renderer.srcObject = event.streams.first;
+      if (event.streams.isEmpty) return;
+      if (prepareFuture == null) {
+        try {
+          await prepare();
+        } catch (_) {
+          return;
+        }
       }
+      if (session != _session) return;
+      try {
+        renderer.srcObject = event.streams.first;
+      } catch (_) {}
     };
     pc.onIceCandidate = (candidate) {
       if (session != _session) return;
@@ -230,15 +270,22 @@ class MirrorClient {
     try {
       await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
       _remoteReady = true;
-      for (final ice in _pendingIce) {
-        await _addIce(ice);
-      }
-      _pendingIce.clear();
+      // 先回 answer、再后台补加先到的 ICE，减少一轮协商等待
       final answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       _ws?.add(jsonEncode({'op': Ops.answer, 'sdp': answer.sdp}));
+      unawaited(_drainPendingIce());
     } catch (_) {
       if (session == _session) _fail('协商失败', hard: true);
+    }
+  }
+
+  Future<void> _drainPendingIce() async {
+    if (_pendingIce.isEmpty) return;
+    final pending = List<IcePayload>.from(_pendingIce);
+    _pendingIce.clear();
+    for (final ice in pending) {
+      await _addIce(ice);
     }
   }
 
@@ -269,6 +316,13 @@ class MirrorClient {
   Future<void> _release() async {
     _remoteReady = false;
     _pendingIce.clear();
+    final creating = _creatingPeer;
+    _creatingPeer = null;
+    if (creating != null) {
+      try {
+        await creating;
+      } catch (_) {}
+    }
     final pc = _pc;
     _pc = null;
     if (pc != null) {

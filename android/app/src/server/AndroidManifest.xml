@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- 服务端不使用摄像头，去掉扫码库合并进来的相机权限 -->
+    <!-- 服务端不使用摄像头，去掉 camera 插件可能合并进来的相机权限 -->
     <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
 
     <application>
