@@ -20,35 +20,12 @@ Set-Location $root
 $roleCap = if ($Role -eq 'server') { 'Server' } else { 'Client' }
 $appName = if ($Role -eq 'server') { 'ETOS Mirror 服务端' } else { 'ETOS Mirror 客户端' }
 
-# 按角色写入 Windows 可执行文件权限清单：
-# - 服务端：requireAdministrator，每次运行自动请求管理员权限（防火墙/录屏所需）
-# - 客户端：asInvoker，普通权限运行即可观看
-$elevation = if ($Role -eq 'server') { 'requireAdministrator' } else { 'asInvoker' }
-$manifest = @"
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
-    </windowsSettings>
-  </application>
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
-    <security>
-      <requestedPrivileges>
-        <requestedExecutionLevel level="$elevation" uiAccess="false"/>
-      </requestedPrivileges>
-    </security>
-  </trustInfo>
-  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
-    <application>
-      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
-    </application>
-  </compatibility>
-</assembly>
-"@
-# 必须以无 BOM UTF-8 写入，否则 CI 的 mt.exe 合并清单会报 LNK1327。
+# 按角色写入编译期角色开关：服务端启动时若未提权会自动通过 UAC 以管理员身份重启，
+# 保证每次运行都能拿到管理员权限（防火墙规则 / 系统级录屏）；客户端保持普通权限。
+$roleFlag = if ($Role -eq 'server') { 1 } else { 0 }
+$roleHeader = "#pragma once`n#define ET_ROLE_SERVER $roleFlag`n"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[IO.File]::WriteAllText((Join-Path $root 'windows\runner\runner.exe.manifest'), $manifest, $utf8NoBom)
+[IO.File]::WriteAllText((Join-Path $root 'windows\runner\role_config.h'), $roleHeader, $utf8NoBom)
 
 # 按角色写入 Windows 可执行文件图标（服务端=手机发送信号，客户端=信号接收）
 $roleIcon = Join-Path $root "assets\icons\windows\$Role.ico"
