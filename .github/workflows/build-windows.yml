@@ -43,11 +43,11 @@ jobs:
 
       - name: Build & package server
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version "$env:VERSION"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version "$env:VERSION"
 
       - name: Build & package client
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version "$env:VERSION"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version "$env:VERSION"
 
       - name: Smoke test (exe starts and stays alive)
         continue-on-error: true

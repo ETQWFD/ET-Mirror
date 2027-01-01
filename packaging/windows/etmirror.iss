@@ -1,4 +1,4 @@
-; ETOS Mirror · Inno Setup 安装包脚本（Windows）
+﻿; ETOS Mirror · Inno Setup 安装包脚本（Windows）
 ; 用法（先运行 packaging\windows\build_windows.ps1）：
 ;   iscc packaging\windows\etmirror.iss /DAppRole=server
 ;   iscc packaging\windows\etmirror.iss /DAppRole=client
@@ -35,7 +35,7 @@
 #define OutDir "..\..\dist\windows"
 
 [Setup]
-AppId={{#AppId}}
+AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}

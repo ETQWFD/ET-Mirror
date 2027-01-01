@@ -1,4 +1,4 @@
-# ETOS Mirror · Windows 一键构建 + 打包脚本（需在 Windows 10/11 x64 上运行）
+﻿# ETOS Mirror · Windows 一键构建 + 打包脚本（需在 Windows 10/11 x64 上运行）
 #
 # 前置：Flutter SDK 3.47.7、Visual Studio 2022（“使用 C++ 的桌面开发”）、Inno Setup 6
 # 用法（PowerShell，在仓库根目录）：
