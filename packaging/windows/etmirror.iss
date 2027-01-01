@@ -90,8 +90,8 @@ Filename: "{app}\{#AppExe}"; Description: "立即运行 {#AppName}"; Flags: nowa
 
 #if AppRole == "server"
 [UninstallRun]
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=ETOS-Mirror-Server-TCP-45679"; Flags: runhidden
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=ETOS-Mirror-Server-UDP-45678"; Flags: runhidden
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=ETOS-Mirror-Server-TCP-45679"; Flags: runhidden; RunOnceId: "ETMirrorRemoveServerTcpRule"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=ETOS-Mirror-Server-UDP-45678"; Flags: runhidden; RunOnceId: "ETMirrorRemoveServerUdpRule"
 #endif
 
 [UninstallDelete]
