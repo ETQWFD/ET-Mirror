@@ -73,14 +73,24 @@ class ServerInfo {
     required this.name,
     required this.ip,
     required this.wsPort,
+    this.remote = false,
     DateTime? lastSeen,
   }) : lastSeen = lastSeen ?? DateTime.now();
 
   final String id;
   final String name;
+
+  /// 局域网直连地址；中继发现的远程设备为空字符串。
   final String ip;
   final int wsPort;
+
+  /// 是否通过中继服务器发现（需要走中继信令，不直接连接 ip:wsPort）。
+  final bool remote;
   final DateTime lastSeen;
+
+  /// 设备列表下方展示的地址说明。
+  String get addressLabel =>
+      remote ? '远程设备 · 中继 ID $id' : '$ip:$wsPort';
 
   factory ServerInfo.fromJson(Map<String, dynamic> j, String ip) => ServerInfo(
         id: '${j['id']}',
@@ -102,10 +112,11 @@ class ServerInfo {
       other.id == id &&
       other.name == name &&
       other.ip == ip &&
-      other.wsPort == wsPort;
+      other.wsPort == wsPort &&
+      other.remote == remote;
 
   @override
-  int get hashCode => Object.hash(id, name, ip, wsPort);
+  int get hashCode => Object.hash(id, name, ip, wsPort, remote);
 }
 
 /// WebSocket ICE 消息负载。

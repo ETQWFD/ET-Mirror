@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,8 @@ import 'package:uuid/uuid.dart';
 
 import '../core/local_info.dart';
 import '../core/protocol.dart';
+import '../core/relay_config.dart';
+import '../core/relay_host.dart';
 import 'mirror_server.dart';
 import 'native_service.dart';
 import 'windows_firewall.dart';
@@ -44,6 +47,10 @@ class ServerState {
     this.notice,
     this.prompt,
     this.firewallBlocked = false,
+    this.relayConfig = RelayConfig.empty,
+    this.relayPhase = RelayHostPhase.disabled,
+    this.relayError,
+    this.relayDeviceId = '',
   });
 
   factory ServerState.initial() => const ServerState(
@@ -74,6 +81,12 @@ class ServerState {
   /// Windows 防火墙缺少入站放行规则（或添加失败），客户端会被拦截导致连接超时。
   final bool firewallBlocked;
 
+  /// 连接中继器配置及当前中继连接状态。
+  final RelayConfig relayConfig;
+  final RelayHostPhase relayPhase;
+  final String? relayError;
+  final String relayDeviceId;
+
   bool get isSharing => phase == ServerPhase.sharing;
   bool get isStarting => phase == ServerPhase.starting;
   bool get ready => id.isNotEmpty && localIp != '0.0.0.0';
@@ -92,6 +105,10 @@ class ServerState {
     Object? notice = _unset,
     Object? prompt = _unset,
     bool? firewallBlocked,
+    RelayConfig? relayConfig,
+    RelayHostPhase? relayPhase,
+    Object? relayError = _unset,
+    String? relayDeviceId,
   }) {
     return ServerState(
       id: id ?? this.id,
@@ -107,6 +124,10 @@ class ServerState {
       notice: identical(notice, _unset) ? this.notice : notice as String?,
       prompt: identical(prompt, _unset) ? this.prompt : prompt as PairPrompt?,
       firewallBlocked: firewallBlocked ?? this.firewallBlocked,
+      relayConfig: relayConfig ?? this.relayConfig,
+      relayPhase: relayPhase ?? this.relayPhase,
+      relayError: identical(relayError, _unset) ? this.relayError : relayError as String?,
+      relayDeviceId: relayDeviceId ?? this.relayDeviceId,
     );
   }
 }
@@ -117,6 +138,7 @@ final serverControllerProvider =
 class ServerController extends Notifier<ServerState> {
   MirrorServer? _server;
   SharedPreferences? _prefs;
+  String _relayDeviceId = '';
   bool _booted = false;
   bool _disposed = false;
 
@@ -156,6 +178,14 @@ class ServerController extends Notifier<ServerState> {
       unawaited(prefs?.setString('server_id', id).then((_) {}, onError: (_) {}));
     }
     final roomName = prefs?.getString('room_name') ?? 'ETOS Mirror';
+    var relayId = prefs?.getString('relay_device_id') ?? '';
+    if (!RegExp(r'^\d{9}$').hasMatch(relayId)) {
+      final rnd = Random.secure();
+      relayId = '${1 + rnd.nextInt(9)}${List.generate(8, (_) => rnd.nextInt(10)).join()}';
+      unawaited(prefs?.setString('relay_device_id', relayId).then((_) {}, onError: (_) {}));
+    }
+    _relayDeviceId = relayId;
+    final relayConfig = RelayConfig.load(prefs);
 
     final server = MirrorServer(id: id, roomName: roomName);
     _server = server;
@@ -200,8 +230,19 @@ class ServerController extends Notifier<ServerState> {
       roomName: roomName,
       localIp: ip,
       pairCode: server.pairCode,
+      relayConfig: relayConfig,
+      relayDeviceId: relayId,
+      relayPhase: server.relayPhase,
+      relayError: server.relayError,
     );
     _sync();
+
+    // 非阻塞注册到中继服务器；未配置时保持仅局域网模式。
+    unawaited(server.configureRelay(
+      config: relayConfig,
+      deviceId: relayId,
+      deviceName: roomName,
+    ));
 
     // 启动后自动进入“实时监控”：无需等待客户端连接即开始捕获屏幕。
     Future<void>.delayed(const Duration(milliseconds: 350), () {
@@ -227,14 +268,18 @@ class ServerController extends Notifier<ServerState> {
       pairedCount: server.pairedCount,
       viewers: server.viewerNames,
       error: server.lastError,
+      relayConfig: server.relayConfig,
+      relayPhase: server.relayPhase,
+      relayError: server.relayError,
+      relayDeviceId: server.relayDeviceId.isEmpty ? state.relayDeviceId : server.relayDeviceId,
     );
   }
 
-  Future<bool> _confirmPair(String device, String code) {
+  Future<bool> _confirmPair(String device, String code, String remoteIp) {
     final prompt = PairPrompt(
       device: device,
       code: code,
-      ip: state.localIp,
+      ip: remoteIp.trim().isEmpty ? state.localIp : remoteIp.trim(),
     );
     state = state.copyWith(prompt: prompt);
     return prompt.completer.future;
@@ -263,6 +308,27 @@ class ServerController extends Notifier<ServerState> {
     _server?.updateRoomName(trimmed);
     state = state.copyWith(roomName: trimmed);
     await _prefs?.setString('room_name', trimmed);
+  }
+
+  /// 保存连接中继器配置并立即生效：配置后自动注册到中继服务器，
+  /// 远程客户端即可在“远程设备”列表中看到本机；清除配置则仅保留局域网。
+  Future<void> updateRelayConfig(RelayConfig config) async {
+    final normalized = config.isConfigured ? config : RelayConfig.empty;
+    await normalized.save(_prefs);
+    final server = _server;
+    if (server != null) {
+      await server.configureRelay(
+        config: normalized,
+        deviceId: _relayDeviceId,
+        deviceName: state.roomName,
+      );
+    }
+    state = state.copyWith(
+      relayConfig: normalized,
+      relayPhase: server?.relayPhase ?? state.relayPhase,
+      relayError: server?.relayError ?? state.relayError,
+    );
+    _sync();
   }
 
   /// 开始实时监控（启动屏幕捕获并持续共享，可被客户端直接复用）。

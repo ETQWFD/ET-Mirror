@@ -1,19 +1,62 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../app/license_page.dart';
+import '../app/relay_ui.dart';
 import '../app/role_icon.dart';
 import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
 import '../core/update_service.dart';
+import 'client_controller.dart';
 
-/// 客户端设置页：关于、版本、检查更新（只更新客户端自己）、许可协议。
-class ClientSettingsPage extends StatelessWidget {
+/// 客户端设置页：连接中继器、关于、版本、检查更新（只更新客户端自己）、许可协议。
+class ClientSettingsPage extends ConsumerStatefulWidget {
   const ClientSettingsPage({super.key});
 
   @override
+  ConsumerState<ClientSettingsPage> createState() => _ClientSettingsPageState();
+}
+
+class _ClientSettingsPageState extends ConsumerState<ClientSettingsPage> {
+  Future<void> _openRelaySettings() async {
+    final controller = ref.read(clientControllerProvider.notifier);
+    final current = ref.read(clientControllerProvider);
+    final result = await showRelaySettingsDialog(
+      context,
+      initial: current.relayConfig,
+      role: 'client',
+    );
+    if (!mounted || result == null) return;
+    await controller.updateRelayConfig(result);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result.isConfigured
+          ? '中继配置已保存，正在获取远程服务端列表…'
+          : '已清除中继配置，当前仅支持局域网直连'),
+    ));
+  }
+
+  String _relayStatus(ClientState state) {
+    if (!state.relayConfig.isConfigured) return '未配置（仅局域网直连）';
+    if (state.relayError != null) return state.relayError!;
+    if (state.remoteServers.isNotEmpty) {
+      return '已连接中继服务器 · 发现 ${state.remoteServers.length} 台远程服务端';
+    }
+    return '已连接中继服务器 · 暂无在线远程服务端';
+  }
+
+  Color _relayColor(ClientState state) {
+    if (!state.relayConfig.isConfigured) return EtColors.muted;
+    if (state.relayError != null) return EtColors.danger;
+    if (state.remoteServers.isNotEmpty) return EtColors.success;
+    return EtColors.warn;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final state = ref.watch(clientControllerProvider);
     return Scaffold(
       body: SafeArea(
         child: Padding(
@@ -63,7 +106,7 @@ class ClientSettingsPage extends StatelessWidget {
                                     ),
                                     SizedBox(height: 4),
                                     Text(
-                                      '局域网实时投屏 · 版本 ${AppInfo.version}',
+                                      '局域网 / 中继远程实时投屏 · 版本 ${AppInfo.version}',
                                       style: TextStyle(
                                         color: EtColors.muted,
                                         fontSize: 13,
@@ -82,6 +125,20 @@ class ClientSettingsPage extends StatelessWidget {
                               ),
                               const ByEtBadge(),
                             ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        _Section(
+                          title: '连接中继器',
+                          child: RelayConfigPanel(
+                            role: 'client',
+                            config: state.relayConfig,
+                            statusText: _relayStatus(state),
+                            statusColor: _relayColor(state),
+                            detailText: state.relayConfig.isConfigured
+                                ? '在线远程服务端：${state.remoteServers.length} 台${state.remoteServers.isEmpty ? '' : '（${state.remoteServers.map((e) => e.name).join('、')}）'}'
+                                : null,
+                            onConfigure: _openRelaySettings,
                           ),
                         ),
                         const SizedBox(height: 16),

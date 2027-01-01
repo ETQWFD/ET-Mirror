@@ -11,6 +11,7 @@ import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
 import '../core/protocol.dart';
+import '../core/relay_host.dart';
 import '../desktop/desktop_shell.dart';
 import 'mirror_server.dart';
 import 'server_controller.dart';
@@ -461,6 +462,17 @@ class _InfoPanel extends ConsumerWidget {
               _InfoRow(label: '房间名', value: state.roomName),
               const SizedBox(height: 12),
               _InfoRow(label: '本机地址', value: '${state.localIp}:${state.wsPort}'),
+              if (state.relayConfig.isConfigured) ...[
+                const SizedBox(height: 12),
+                _InfoRow(
+                  label: '中继状态',
+                  value: state.relayPhase == RelayHostPhase.online
+                      ? '已连接 · 远程 ID ${state.relayDeviceId}'
+                      : state.relayPhase == RelayHostPhase.error
+                          ? '连接失败（自动重试中）'
+                          : '正在连接中继服务器…',
+                ),
+              ],
               const SizedBox(height: 12),
               Row(
                 children: [

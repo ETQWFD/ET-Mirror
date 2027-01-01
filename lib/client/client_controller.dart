@@ -1,12 +1,15 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:convert';
+import 'dart:io' show HttpClient, Platform;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/discovery.dart';
 import '../core/local_info.dart';
 import '../core/protocol.dart';
+import '../core/relay_config.dart';
 import 'mirror_client.dart';
 
 const Object _unset = Object();
@@ -18,6 +21,9 @@ class ClientState {
     this.roomName,
     this.error,
     this.stats,
+    this.remoteServers = const <ServerInfo>[],
+    this.relayConfig = RelayConfig.empty,
+    this.relayError,
   });
 
   /// 当前局域网内发现到的服务端列表。
@@ -35,6 +41,15 @@ class ClientState {
   /// 播放统计（连接成功后每秒刷新）。
   final VideoStats? stats;
 
+  /// 通过中继服务器发现的远程服务端（需先配置连接中继器）。
+  final List<ServerInfo> remoteServers;
+
+  /// 当前保存的中继配置（默认未配置，仅局域网）。
+  final RelayConfig relayConfig;
+
+  /// 轮询中继设备目录失败时的提示。
+  final String? relayError;
+
   bool get streaming => phase == ClientPhase.streaming;
   bool get busy =>
       phase == ClientPhase.connecting ||
@@ -47,6 +62,9 @@ class ClientState {
     Object? roomName = _unset,
     Object? error = _unset,
     Object? stats = _unset,
+    List<ServerInfo>? remoteServers,
+    RelayConfig? relayConfig,
+    Object? relayError = _unset,
   }) {
     return ClientState(
       servers: servers ?? this.servers,
@@ -54,6 +72,9 @@ class ClientState {
       roomName: identical(roomName, _unset) ? this.roomName : roomName as String?,
       error: identical(error, _unset) ? this.error : error as String?,
       stats: identical(stats, _unset) ? this.stats : stats as VideoStats?,
+      remoteServers: remoteServers ?? this.remoteServers,
+      relayConfig: relayConfig ?? this.relayConfig,
+      relayError: identical(relayError, _unset) ? this.relayError : relayError as String?,
     );
   }
 }
@@ -65,6 +86,10 @@ class ClientController extends Notifier<ClientState> {
   final DiscoveryScanner _scanner = DiscoveryScanner();
   final MirrorClient _client = MirrorClient();
   Timer? _statsTimer;
+  Timer? _remoteTimer;
+  SharedPreferences? _prefs;
+  RelayConfig _relayConfig = RelayConfig.empty;
+  bool _pollingRemote = false;
   bool _booted = false;
   bool _scanPaused = false;
   bool _startingScan = false;
@@ -77,6 +102,7 @@ class ClientController extends Notifier<ClientState> {
   ClientState build() {
     ref.onDispose(() {
       _statsTimer?.cancel();
+      _remoteTimer?.cancel();
       _scanner.stop();
       _client.dispose();
     });
@@ -89,9 +115,105 @@ class ClientController extends Notifier<ClientState> {
     _booted = true;
     _client.onStateChanged = _onClientState;
     _scanner.onChanged = _onServersChanged;
+    try {
+      _prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      _prefs = null;
+    }
+    _relayConfig = RelayConfig.load(_prefs);
+    state = state.copyWith(relayConfig: _relayConfig);
+    if (_relayConfig.isConfigured) {
+      _startRemotePolling();
+    }
     // 后台预热原生 WebRTC 渲染器，同时启动局域网扫描，二者互不阻塞。
     unawaited(_client.prepare().then<void>((_) {}, onError: (_) {}));
     await _startScanner();
+  }
+
+  // ---------- 中继服务器配置与远程设备发现 ----------
+
+  void _startRemotePolling() {
+    _remoteTimer?.cancel();
+    if (!_relayConfig.isConfigured) {
+      state = state.copyWith(
+        remoteServers: const <ServerInfo>[],
+        relayError: null,
+      );
+      return;
+    }
+    _remoteTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(_pollRemoteDevices());
+    });
+    unawaited(_pollRemoteDevices());
+  }
+
+  /// 保存中继配置：立即持久化，配置有效时立刻拉取远程设备并持续轮询；
+  /// 清除配置后立刻停止轮询并回到“仅局域网”模式。
+  Future<void> updateRelayConfig(RelayConfig config) async {
+    _relayConfig = config.isConfigured ? config : RelayConfig.empty;
+    await _relayConfig.save(_prefs);
+    state = state.copyWith(
+      relayConfig: _relayConfig,
+      relayError: null,
+      remoteServers: _relayConfig.isConfigured ? state.remoteServers : const <ServerInfo>[],
+    );
+    _startRemotePolling();
+  }
+
+  Future<void> _pollRemoteDevices() async {
+    final cfg = _relayConfig;
+    if (!cfg.isConfigured || _pollingRemote) return;
+    if (state.streaming || state.busy) return;
+    _pollingRemote = true;
+    HttpClient? http;
+    try {
+      final base = cfg.apiBaseUri();
+      final basePath = base.path.endsWith('/')
+          ? base.path.substring(0, base.path.length - 1)
+          : base.path;
+      final uri = base.replace(path: '$basePath/api/devices');
+      http = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+      final req = await http.getUrl(uri).timeout(const Duration(seconds: 6));
+      req.headers.set('x-et-key', cfg.key);
+      final resp = await req.close().timeout(const Duration(seconds: 6));
+      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 6));
+      if (resp.statusCode == 401 || resp.statusCode == 403) {
+        throw _RelayPollError('中继 Key 不正确，请检查设置');
+      }
+      if (resp.statusCode != 200) {
+        throw _RelayPollError('中继服务器返回 HTTP ${resp.statusCode}');
+      }
+      final decoded = jsonDecode(body);
+      final list = decoded is Map ? decoded['devices'] : null;
+      final servers = <ServerInfo>[];
+      if (list is List) {
+        for (final item in list) {
+          if (item is! Map) continue;
+          final id = '${item['id'] ?? ''}'.trim();
+          if (id.isEmpty) continue;
+          final name = '${item['name'] ?? ''}'.trim();
+          servers.add(ServerInfo(
+            id: id,
+            name: name.isEmpty ? 'ET Mirror 服务端' : name,
+            ip: '',
+            wsPort: cfg.relayWsUri().port,
+            remote: true,
+          ));
+        }
+      }
+      if (cfg.encode() != _relayConfig.encode()) return;
+      state = state.copyWith(remoteServers: servers, relayError: null);
+    } on _RelayPollError catch (e) {
+      state = state.copyWith(remoteServers: const <ServerInfo>[], relayError: e.message);
+    } catch (_) {
+      state = state.copyWith(
+        remoteServers: const <ServerInfo>[],
+        relayError: '无法连接中继服务器（${cfg.idServer.trim().isEmpty ? cfg.relayServer : cfg.idServer}）',
+      );
+    } finally {
+      http?.close(force: true);
+      _pollingRemote = false;
+    }
   }
 
   Future<void> _startScanner() async {
@@ -159,6 +281,7 @@ class ClientController extends Notifier<ClientState> {
       _pauseScanner();
     } else if (phase == ClientPhase.failed || phase == ClientPhase.idle) {
       _resumeScanner();
+      if (_relayConfig.isConfigured) unawaited(_pollRemoteDevices());
     }
   }
 
@@ -184,6 +307,7 @@ class ClientController extends Notifier<ClientState> {
     await _scanner.stop();
     state = state.copyWith(servers: const <ServerInfo>[]);
     await _startScanner();
+    if (_relayConfig.isConfigured) unawaited(_pollRemoteDevices());
   }
 
   /// 连接指定房间并配对。
@@ -191,7 +315,12 @@ class ClientController extends Notifier<ClientState> {
     final fallback = Platform.isAndroid ? '安卓客户端' : 'ET 客户端';
     final device = LocalInfo.deviceName(fallback: fallback);
     state = state.copyWith(roomName: info.name, error: null, stats: null);
-    await _client.connect(info, code, deviceName: device);
+    await _client.connect(
+      info,
+      code,
+      deviceName: device,
+      relayConfig: _relayConfig,
+    );
   }
 
   /// 扫码结果直连：自动填入配对码并发起配对。
@@ -216,13 +345,16 @@ class ClientController extends Notifier<ClientState> {
   /// 断开当前连接，回到设备列表。
   Future<void> disconnect() async {
     await _client.disconnect();
-    _resumeScanner();
     state = state.copyWith(
       roomName: null,
       error: null,
       stats: null,
       phase: ClientPhase.idle,
     );
+    _resumeScanner();
+    if (_relayConfig.isConfigured && !_scanPaused) {
+      unawaited(_pollRemoteDevices());
+    }
   }
 
   /// 清理失败提示。
@@ -231,4 +363,10 @@ class ClientController extends Notifier<ClientState> {
       state = state.copyWith(phase: ClientPhase.idle, error: null);
     }
   }
+}
+
+
+class _RelayPollError implements Exception {
+  _RelayPollError(this.message);
+  final String message;
 }

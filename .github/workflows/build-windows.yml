@@ -6,14 +6,91 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（例如 1.1.2）"
+        description: "版本号（例如 1.2.0）"
         required: true
-        default: "1.1.2"
+        default: "1.2.0"
 
 permissions:
   contents: write
 
 jobs:
+  build-relay:
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+
+      - name: Flutter pub get
+        shell: pwsh
+        run: flutter pub get
+
+      - name: Compile ET Relay server (Windows x64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\relay | Out-Null
+          dart compile exe lib/relay/main.dart -o dist/relay/et-relay-server-windows-x64.exe
+          if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed" }
+
+      - name: Smoke test (relay --version)
+        shell: pwsh
+        run: |
+          & dist\relay\et-relay-server-windows-x64.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "relay --version failed" }
+
+      - name: Stage relay deployment files
+        shell: pwsh
+        run: |
+          Copy-Item packaging\relay\deploy_relay.sh dist\relay\deploy_relay.sh -Force
+          Copy-Item packaging\relay\README.md dist\relay\README.md -Force
+
+      - name: Upload relay artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-server-${{ inputs.version }}
+          if-no-files-found: error
+          path: |
+            dist/relay/et-relay-server-windows-x64.exe
+            dist/relay/deploy_relay.sh
+            dist/relay/README.md
+
+      - name: Publish relay GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ inputs.version }}"
+          $tag = "relay-v$v"
+          $notes = @(
+            "ET Relay 自部署中继服务器 v$v（ET Mirror）",
+            "",
+            "1. 纯 Dart 单文件实现：设备目录 API（/api/devices，x-et-key 鉴权）、WebSocket 信令中继（/ws）、健康检查（/health），支持 IPv4/IPv6 双栈。",
+            "2. 配套 deploy_relay.sh：在 Debian/Ubuntu 上一键安装中继服务（systemd 开机自启）+ coturn STUN/TURN（use-auth-secret 临时凭证，与中继共用 Key），并放行防火墙端口。",
+            "3. et-relay-server-windows-x64.exe 仅含 ID/目录/信令中继（TCP 45680）；如需 UDP 打洞/TURN 中继请在 Linux 上使用一键脚本或另行部署 coturn。",
+            "4. ET Mirror 服务端/客户端默认不配置中继，只支持局域网；在「设置 → 连接中继器」中填写本服务器的地址与 Key 后即可跨网络远程观看。",
+            "",
+            "详细部署说明见 README.md。"
+          )
+          $notesFile = "release_notes_relay.md"
+          [IO.File]::WriteAllText((Join-Path $PWD $notesFile), ($notes -join "`n"), [Text.UTF8Encoding]::new($false))
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "ET Relay 中继服务器 v$v" --notes-file $notesFile
+          } else {
+            gh release edit $tag --title "ET Relay 中继服务器 v$v" --notes-file $notesFile
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release create/edit failed for $tag" }
+          gh release upload $tag dist\relay\et-relay-server-windows-x64.exe dist\relay\deploy_relay.sh dist\relay\README.md --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag" }
+
   build-windows:
     runs-on: windows-latest
     env:
@@ -92,10 +169,11 @@ jobs:
               $lines = @(
                 "ET Mirror 服务端（ETOS）v$v",
                 "",
-                "1. 发送提速降延迟：启用 WebRTC 零缓冲播放（zeroPlayoutDelay）与 WARP 建连加速（约 6 RTT→2 RTT）；发送码率调整为 2Mbps 上限 / 128kbps 下限并保留 maintain-framerate，发送参数改为 offer 发出后异步应用，不再阻塞首轮协商。",
-                "2. 安装包瘦身：移除 mobile_scanner / ML Kit 条码原生库与模型（约 10MB），扫码改为系统 CameraX 预览 + 纯 Dart zxing2，不依赖 GMS。",
-                "3. 局域网发现加速：启动即多轮爆发探测（0/150/400/800ms），网卡枚举缓存 15 秒。",
-                "4. 版本号升级至 1.1.2（Android versionCode 2004）。",
+                "1. 新增「连接中继器」：设置页弹窗可配置 ID 服务器、中继服务器、API 服务器、Key，以及「启用 UDP 打洞 / 启用 IPv6 P2P 连接 / 启用 WebRTC P2P 连接」三个开关；确认后立即持久化并生效，支持一键清除回到纯局域网。",
+                "2. 新增自部署中继远程投屏：服务端自动生成并持久化 9 位远程 ID，常驻连接自部署 ET Relay 中继服务器（WebSocket 信令中继 + STUN/TURN），不在同一局域网的客户端也能发现、配对并实时观看。",
+                "3. 默认不配置中继，仅支持局域网直连；配对确认框显示远程客户端真实来源 IP；中继掉线自动重连并显示中文状态。",
+                "4. 修复配对确认与连接过程中的若干问题，远程投屏实时性、许可证协议与检查更新（只更新服务端自身，支持暂不更新 / 立即更新）保持可用。",
+                "5. 版本号升级至 1.2.0（Android versionCode：arm64-v8a 4005 / armeabi-v7a 3005 / x86_64 6005）。",
                 "",
                 "本 Release 仅包含服务端产物（服务端不会更新成客户端）。"
               )
@@ -105,16 +183,15 @@ jobs:
               $lines = @(
                 "ET Mirror 客户端（ETOS）v$v",
                 "",
-                "1. 连接更快：pair 请求不再等待渲染器初始化；渲染器与 PeerConnection 并行创建；answer 先发送再后台补加 ICE；合并并发 PeerConnection 创建，避免重复协商。",
-                "2. 接收更快更省：启用 WebRTC 零缓冲播放（zeroPlayoutDelay）与 WARP 建连加速；投屏期间暂停局域网每秒扫描，断开/失败自动恢复；统计值不变时不刷新界面。",
-                "3. 安装包大幅减小：移除 mobile_scanner / ML Kit 条码原生库与模型（约 10MB），扫码改为系统 CameraX + 纯 Dart zxing2，不依赖 GMS/ML Kit，启动更快。",
-                "4. 局域网发现加速：启动即多轮爆发探测，设备更快出现在附近列表；网卡枚举缓存减少开销。",
-                "5. 检查更新仍只更新客户端自身，支持「暂不更新」/「立即更新」跳转官方仓库；许可协议与免责声明版本同步至 1.1.2。",
-                "6. 版本号升级至 1.1.2（Android versionCode 2004）。",
+                "1. 新增「连接中继器」：设置页弹窗可配置 ID 服务器、中继服务器、API 服务器、Key，以及「启用 UDP 打洞 / 启用 IPv6 P2P 连接 / 启用 WebRTC P2P 连接」三个开关；支持一键清除回到纯局域网。",
+                "2. 新增远程设备发现与连接：配置中继后自动轮询远程服务端，远程设备卡片带「远程」徽章并显示中继 ID，可与局域网设备一起选择；通过中继完成配对码校验、服务端确认与 WebRTC 画面接收。",
+                "3. 媒体路径优先 P2P 打洞直连，失败自动回落 TURN 中继转发；可关闭「启用 WebRTC P2P 连接」强制中继转发；播放页统计新增路径显示（直连 / P2P 打洞 / 中继转发）。",
+                "4. 修复：配对码弹窗 / 手动配对弹窗关闭时提前释放输入控制器导致的崩溃；中继连接握手参数问题。",
+                "5. 检查更新只更新客户端自身，支持「暂不更新」/「立即更新」跳转本仓库；许可协议与免责声明版本同步至 1.2.0。",
+                "6. 版本号升级至 1.2.0（Android versionCode：arm64-v8a 4005 / armeabi-v7a 3005 / x86_64 6005）。",
                 "",
                 "本 Release 仅包含客户端产物（客户端不会更新成服务端）。"
               )
-            }
             $notesFile = "release_notes_$role.md"
             [IO.File]::WriteAllText((Join-Path $PWD $notesFile), ($lines -join "`n"), [Text.UTF8Encoding]::new($false))
 

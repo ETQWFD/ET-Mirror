@@ -10,10 +10,24 @@ class SignalingConnection {
     required this.id,
     required this.socket,
     required this.remoteIp,
-  });
+  })  : relaySend = null,
+        relayClose = null;
+
+  /// 虚拟连接：用于中继模式，底层复用一条到中继服务器的 WebSocket，
+  /// 每条逻辑连接以 cid 区分，对外与直连 WebSocket 行为一致。
+  SignalingConnection.virtual({
+    required this.id,
+    required this.remoteIp,
+    required void Function(Map<String, dynamic> message) onSend,
+    required Future<void> Function() onClose,
+  })  : socket = null,
+        relaySend = onSend,
+        relayClose = onClose;
 
   final String id;
-  final WebSocket socket;
+  final WebSocket? socket;
+  final void Function(Map<String, dynamic> message)? relaySend;
+  final Future<void> Function()? relayClose;
   final String remoteIp;
 
   /// 客户端自报的设备名，在 pair 消息中携带。
@@ -26,7 +40,12 @@ class SignalingConnection {
   void send(Map<String, dynamic> message) {
     if (closed) return;
     try {
-      socket.add(jsonEncode(message));
+      final socket = this.socket;
+      if (socket != null) {
+        socket.add(jsonEncode(message));
+      } else {
+        relaySend?.call(message);
+      }
     } catch (_) {
       closed = true;
     }
@@ -40,10 +59,57 @@ class SignalingConnection {
     if (closed) return;
     closed = true;
     try {
-      await socket.close();
+      final socket = this.socket;
+      if (socket != null) {
+        await socket.close();
+      } else {
+        await relayClose?.call();
+      }
     } catch (_) {
       // 对端可能已经断开
     }
+  }
+}
+
+/// 处理一条信令 JSON（直连 WebSocket 与中继虚拟连接共用）。
+Future<void> dispatchSignalingRaw(
+  SignalingConnection conn,
+  dynamic raw, {
+  PairHandler? onPair,
+  SdpHandler? onAnswer,
+  IceHandler? onIce,
+}) async {
+  if (raw is! String) return;
+  final Map<String, dynamic> m;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return;
+    m = Map<String, dynamic>.from(decoded);
+  } catch (_) {
+    return;
+  }
+  switch (m['op']) {
+    case Ops.pair:
+      final code = '${m['code'] ?? ''}'.trim();
+      final device = '${m['device'] ?? ''}'.trim();
+      conn.device = device.isEmpty ? '未知设备' : device;
+      await onPair?.call(conn, code, conn.device);
+      break;
+    case Ops.answer:
+      final sdp = m['sdp'];
+      if (sdp is String && sdp.isNotEmpty) {
+        await onAnswer?.call(conn, sdp);
+      }
+      break;
+    case Ops.ice:
+      final ice = IcePayload.fromJson(m);
+      if (ice != null) {
+        await onIce?.call(conn, ice);
+      }
+      break;
+    default:
+      // 未知操作字按协议忽略
+      break;
   }
 }
 
@@ -106,38 +172,13 @@ class SignalingServer {
   }
 
   Future<void> _handleRaw(SignalingConnection conn, dynamic raw) async {
-    if (raw is! String) return;
-    final Map<String, dynamic> m;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      m = Map<String, dynamic>.from(decoded);
-    } catch (_) {
-      return;
-    }
-    switch (m['op']) {
-      case Ops.pair:
-        final code = '${m['code'] ?? ''}'.trim();
-        final device = '${m['device'] ?? ''}'.trim();
-        conn.device = device.isEmpty ? '未知设备' : device;
-        await onPair?.call(conn, code, conn.device);
-        break;
-      case Ops.answer:
-        final sdp = m['sdp'];
-        if (sdp is String && sdp.isNotEmpty) {
-          await onAnswer?.call(conn, sdp);
-        }
-        break;
-      case Ops.ice:
-        final ice = IcePayload.fromJson(m);
-        if (ice != null) {
-          await onIce?.call(conn, ice);
-        }
-        break;
-      default:
-        // 未知操作字按协议忽略
-        break;
-    }
+    await dispatchSignalingRaw(
+      conn,
+      raw,
+      onPair: onPair,
+      onAnswer: onAnswer,
+      onIce: onIce,
+    );
   }
 
   Future<void> _handleClosed(SignalingConnection conn) async {

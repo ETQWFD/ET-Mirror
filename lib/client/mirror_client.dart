@@ -5,18 +5,27 @@ import 'dart:io';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/protocol.dart';
+import '../core/relay_config.dart';
 import '../core/webrtc_tuning.dart';
 
 enum ClientPhase { idle, connecting, pairing, negotiating, streaming, failed }
 
 /// 播放统计（来自 WebRTC getStats）。
 class VideoStats {
-  const VideoStats({this.rttMs, this.fps, this.width, this.height});
+  const VideoStats({this.rttMs, this.fps, this.width, this.height, this.path});
 
   final double? rttMs;
   final double? fps;
   final int? width;
   final int? height;
+
+  /// 已选通的链路类型：直连 / P2P 打洞 / 中继转发。
+  final String? path;
+}
+
+class _RelayConnectException implements Exception {
+  _RelayConnectException(this.message);
+  final String message;
 }
 
 /// 客户端核心：连接服务端信令，完成 answer / ICE 交换并渲染远端画面。
@@ -27,6 +36,7 @@ class MirrorClient {
 
   WebSocket? _ws;
   RTCPeerConnection? _pc;
+  RelayConfig _activeRelayConfig = RelayConfig.empty;
   Future<void>? _creatingPeer;
   bool _remoteReady = false;
   final List<IcePayload> _pendingIce = [];
@@ -79,7 +89,35 @@ class MirrorClient {
 
   /// 建立到服务端的 WebSocket 连接；服务端刚启动或网络短暂抖动导致的
   /// “连接被拒绝”会自动重试一次，避免用户手动返回重来。
-  Future<WebSocket> _openSocket(ServerInfo info) async {
+  Future<WebSocket> _openSocket(ServerInfo info, RelayConfig relayConfig) async {
+    if (info.remote) {
+      if (!relayConfig.isConfigured) {
+        throw _RelayConnectException('尚未配置连接中继器，请先到设置中填写中继服务器与 Key');
+      }
+      Future<WebSocket> once() => WebSocket.connect(
+            relayConfig.clientWsUri().toString(),
+            headers: {'x-et-key': relayConfig.key},
+          ).timeout(const Duration(seconds: 6));
+      try {
+        return await once();
+      } on SocketException {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        return await once();
+      } on WebSocketException catch (e) {
+        final text = '$e';
+        if (text.contains('401')) {
+          throw _RelayConnectException('中继 Key 不正确（401），请确认与服务端填写一致');
+        }
+        if (text.contains('404')) {
+          throw _RelayConnectException('中继地址错误（404），请检查 ID / 中继服务器');
+        }
+        throw _RelayConnectException('中继服务器拒绝连接：${e.message}');
+      } on HandshakeException {
+        throw _RelayConnectException('中继服务器 TLS 握手失败，请检查 ws/wss 地址');
+      } on ArgumentError {
+        throw _RelayConnectException('中继配置格式不正确，请检查 Key 或服务器地址');
+      }
+    }
     Future<WebSocket> once() => WebSocket.connect('ws://${info.ip}:${info.wsPort}')
         .timeout(const Duration(seconds: 6));
     try {
@@ -95,21 +133,28 @@ class MirrorClient {
     ServerInfo info,
     String code, {
     String deviceName = 'ET 客户端',
+    RelayConfig relayConfig = RelayConfig.empty,
   }) async {
     await disconnect(silent: true);
     final session = ++_session;
     _setPhase(ClientPhase.connecting, null);
-    final endpoint = '${info.ip}:${info.wsPort}';
+    final endpoint = info.remote ? '远程设备 ${info.id}' : '${info.ip}:${info.wsPort}';
+    _activeRelayConfig = info.remote ? relayConfig : RelayConfig.empty;
     try {
       // 渲染器后台预热，WebSocket 建连不被它拖慢；onTrack 前会再等待其就绪
       unawaited(prepare().then<void>((_) {}, onError: (_) {}));
-      final ws = await _openSocket(info).timeout(const Duration(seconds: 8));
+      final ws = await _openSocket(info, _activeRelayConfig)
+          .timeout(const Duration(seconds: 8));
       if (session != _session) {
         await ws.close();
         return;
       }
       _ws = ws;
       _setPhase(ClientPhase.pairing, null);
+      if (info.remote) {
+        // 告知中继服务器把本连接转发到目标服务端（远程 ID）
+        ws.add(jsonEncode({'op': 'connect', 'target': info.id}));
+      }
       // 发送配对请求：配对码由服务端校验，device 用于服务端确认框展示来源
       ws.add(jsonEncode({
         'op': Ops.pair,
@@ -122,22 +167,30 @@ class MirrorClient {
         onError: (_) => _onSocketDone(session),
         cancelOnError: true,
       );
+    } on _RelayConnectException catch (e) {
+      if (session == _session) _fail(e.message, hard: true);
     } on SocketException {
       if (session == _session) {
         _fail(
-          '无法连接服务端（$endpoint）\n请确认服务端已启动、处于同一局域网，并在服务端放行防火墙端口',
+          info.remote
+              ? '无法连接中继服务器（$endpoint）\n请检查网络，以及设置中的中继服务器地址是否正确'
+              : '无法连接服务端（$endpoint）\n请确认服务端已启动、处于同一局域网，并在服务端放行防火墙端口',
           hard: true,
         );
       }
     } on TimeoutException {
       if (session == _session) {
         _fail(
-          '连接超时（$endpoint）\n请确认服务端已启动，并在服务端 Windows 防火墙放行 TCP ${info.wsPort} 端口',
+          info.remote
+              ? '连接中继服务器超时（$endpoint）\n请检查中继服务器是否已启动、网络是否可达'
+              : '连接超时（$endpoint）\n请确认服务端已启动，并在服务端 Windows 防火墙放行 TCP ${info.wsPort} 端口',
           hard: true,
         );
       }
     } catch (_) {
-      if (session == _session) _fail('连接失败（$endpoint）', hard: true);
+      if (session == _session) {
+        _fail(info.remote ? '中继连接失败（$endpoint）' : '连接失败（$endpoint）', hard: true);
+      }
     }
   }
 
@@ -150,6 +203,28 @@ class MirrorClient {
       if (decoded is! Map) return;
       m = Map<String, dynamic>.from(decoded);
     } catch (_) {
+      return;
+    }
+    // 中继服务器的控制消息（真实信令都在 data 内由中继原样透传）
+    final relay = m['relay'];
+    if (relay != null) {
+      if (relay == 'host_offline' || relay == 'host_closed') {
+        _fail(
+          m['reason'] == 'replaced'
+              ? '远程服务端已被同一 ID 的另一台设备顶替'
+              : (phase == ClientPhase.streaming ? '服务端已结束共享' : '远程服务端不在线，请确认服务端已启动并连接了相同的中继器'),
+          hard: true,
+        );
+      } else if (relay == 'error') {
+        final msg = '${m['message'] ?? ''}';
+        if (msg == 'host_offline') {
+          _fail('远程服务端不在线，请确认服务端已启动并连接了相同的中继器', hard: true);
+        } else if (msg.contains('Key') || msg.contains('key')) {
+          _fail('中继 Key 不正确，请确认与服务端填写一致', hard: true);
+        } else {
+          _fail('中继服务器拒绝连接：${msg.isEmpty ? '未知错误' : msg}', hard: true);
+        }
+      }
       return;
     }
     switch (m['op']) {
@@ -166,6 +241,7 @@ class MirrorClient {
       case Ops.ice:
         final ice = IcePayload.fromJson(m);
         if (ice == null) return;
+        if (!allowIceCandidate(ice.candidate, _activeRelayConfig)) return;
         if (_remoteReady && _pc != null) {
           await _addIce(ice);
         } else {
@@ -197,11 +273,8 @@ class MirrorClient {
   Future<void> _doCreatePeer(int session) async {
     // 渲染器初始化与 PeerConnection 创建并行，尽快进入 answer 协商
     Future<void>? prepareFuture = prepare();
-    final pcFuture = createPeerConnection({
-      // 局域网直连：不配置 STUN/TURN，只使用 host candidate
-      'iceServers': <dynamic>[],
-      'sdpSemantics': 'unified-plan',
-    });
+    // 未配置中继时为局域网直连（空 iceServers）；远程时按中继配置下发 STUN/TURN 策略
+    final pcFuture = createPeerConnection(_activeRelayConfig.iceConfiguration());
     try {
       await prepareFuture;
     } catch (_) {
@@ -244,6 +317,7 @@ class MirrorClient {
       if (session != _session) return;
       final c = candidate.candidate;
       if (c == null || c.isEmpty) return;
+      if (!allowIceCandidate(c, _activeRelayConfig)) return;
       _ws?.add(jsonEncode({
         'op': Ops.ice,
         'candidate': c,
@@ -268,7 +342,10 @@ class MirrorClient {
     final pc = _pc;
     if (pc == null || session != _session) return;
     try {
-      await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+      await pc.setRemoteDescription(RTCSessionDescription(
+        sanitizeRemoteSdp(sdp, _activeRelayConfig),
+        'offer',
+      ));
       _remoteReady = true;
       // 先回 answer、再后台补加先到的 ICE，减少一轮协商等待
       final answer = await pc.createAnswer();
@@ -315,6 +392,7 @@ class MirrorClient {
 
   Future<void> _release() async {
     _remoteReady = false;
+    _activeRelayConfig = RelayConfig.empty;
     _pendingIce.clear();
     final creating = _creatingPeer;
     _creatingPeer = null;
@@ -361,6 +439,9 @@ class MirrorClient {
       double? fps;
       int? width;
       int? height;
+      String? bestPairId;
+      String? selectedCandidateId;
+      final candidateTypes = <String, String>{};
       for (final r in reports) {
         final v = r.values;
         if (r.type == 'inbound-rtp') {
@@ -381,11 +462,34 @@ class MirrorClient {
             final ms = rt.toDouble() * 1000;
             if (nominated == true || rttMs == null || ms < rttMs) {
               rttMs = ms;
+              bestPairId = r.id;
+              final localId = v['localCandidateId'];
+              if (localId is String) selectedCandidateId = localId;
             }
           }
+        } else if (r.type == 'local-candidate' || r.type == 'remote-candidate') {
+          final ct = v['candidateType'];
+          if (ct is String) candidateTypes[r.id] = ct;
         }
       }
-      return VideoStats(rttMs: rttMs, fps: fps, width: width, height: height);
+      String? path;
+      if (bestPairId != null && selectedCandidateId != null) {
+        final type = candidateTypes[selectedCandidateId];
+        if (type == 'relay') {
+          path = '中继转发';
+        } else if (type == 'srflx' || type == 'prflx') {
+          path = 'P2P打洞';
+        } else if (type == 'host') {
+          path = '直连';
+        }
+      }
+      return VideoStats(
+        rttMs: rttMs,
+        fps: fps,
+        width: width,
+        height: height,
+        path: path,
+      );
     } catch (_) {
       return null;
     }

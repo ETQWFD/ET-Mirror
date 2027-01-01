@@ -11,6 +11,7 @@ import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
 import '../core/protocol.dart';
+import '../core/relay_config.dart';
 import '../desktop/desktop_shell.dart';
 import 'client_controller.dart';
 import 'client_settings_page.dart';
@@ -119,59 +120,10 @@ class _ClientPageState extends ConsumerState<ClientPage> {
 
   /// 手动配对：输入服务端地址、端口与 4 位配对码。
   Future<void> _openManualPair() async {
-    final ipController = TextEditingController();
-    final portController = TextEditingController(text: '${EtPorts.signaling}');
-    final codeController = TextEditingController();
     final value = await showDialog<List<String>>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('手动配对'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: ipController,
-              autofocus: true,
-              decoration: const InputDecoration(hintText: '服务端地址'),
-              keyboardType: TextInputType.url,
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: portController,
-              decoration: const InputDecoration(hintText: '端口'),
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: codeController,
-              maxLength: 4,
-              decoration: const InputDecoration(
-                hintText: '配对码',
-                counterText: '',
-              ),
-              keyboardType: TextInputType.number,
-              onSubmitted: (_) =>
-                  Navigator.pop(ctx, [ipController.text, portController.text, codeController.text]),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(
-                ctx, [ipController.text, portController.text, codeController.text]),
-            child: const Text('连接'),
-          ),
-        ],
-      ),
+      builder: (_) => const _ManualPairDialog(),
     );
-    ipController.dispose();
-    portController.dispose();
-    codeController.dispose();
     if (!mounted || value == null) return;
     final ip = value[0].trim();
     final port = int.tryParse(value[1].trim()) ?? EtPorts.signaling;
@@ -187,64 +139,10 @@ class _ClientPageState extends ConsumerState<ClientPage> {
 
   /// 点击房间后输入 4 位配对码再连接。
   Future<void> _askCode(ServerInfo info) async {
-    final codeController = TextEditingController();
     final code = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(info.name),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Text(
-              '${info.ip}:${info.wsPort}',
-              style: const TextStyle(color: EtColors.muted, fontSize: 13),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: codeController,
-              autofocus: true,
-              maxLength: 4,
-              textAlign: TextAlign.center,
-              keyboardType: TextInputType.number,
-              style: const TextStyle(
-                fontSize: 30,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 12,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
-              decoration: const InputDecoration(
-                counterText: '',
-                hintText: '0000',
-                hintStyle: TextStyle(
-                  fontSize: 30,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 12,
-                  color: EtColors.border,
-                ),
-              ),
-              onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              '输入服务端二维码下方的配对码',
-              style: TextStyle(color: EtColors.muted, fontSize: 13),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, codeController.text.trim()),
-            child: const Text('连接'),
-          ),
-        ],
-      ),
+      builder: (_) => _CodeDialog(info: info),
     );
-    codeController.dispose();
     if (!mounted || code == null) return;
     if (code.length != 4) {
       ScaffoldMessenger.of(context)
@@ -284,6 +182,8 @@ class _ClientPageState extends ConsumerState<ClientPage> {
         onManual: _openManualPair,
         onPick: _askCode,
         onSettings: _openSettings,
+        relayConfig: state.relayConfig,
+        relayError: state.relayError,
       );
     }
 
@@ -413,6 +313,8 @@ class _DeviceListView extends StatelessWidget {
     required this.onManual,
     required this.onPick,
     required this.onSettings,
+    required this.relayConfig,
+    required this.relayError,
   });
 
   final ClientState state;
@@ -422,10 +324,13 @@ class _DeviceListView extends StatelessWidget {
   final VoidCallback onManual;
   final void Function(ServerInfo) onPick;
   final VoidCallback onSettings;
+  final RelayConfig relayConfig;
+  final String? relayError;
 
   @override
   Widget build(BuildContext context) {
-    final servers = state.servers;
+    // 远程服务端（中继发现）排在前面，其次为局域网扫描结果
+    final servers = <ServerInfo>[...state.remoteServers, ...state.servers];
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
@@ -462,7 +367,13 @@ class _DeviceListView extends StatelessWidget {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 780),
                   child: servers.isEmpty
-                      ? _EmptyBody(onScan: onScan, onManual: onManual)
+                      ? _EmptyBody(
+                          onScan: onScan,
+                          onManual: onManual,
+                          onRelaySettings: onSettings,
+                          relayConfig: relayConfig,
+                          relayError: relayError,
+                        )
                       : Column(
                           children: [
                             Expanded(
@@ -516,13 +427,23 @@ class _DeviceListView extends StatelessWidget {
 }
 
 class _EmptyBody extends StatelessWidget {
-  const _EmptyBody({required this.onScan, required this.onManual});
+  const _EmptyBody({
+    required this.onScan,
+    required this.onManual,
+    required this.onRelaySettings,
+    required this.relayConfig,
+    this.relayError,
+  });
 
   final VoidCallback onScan;
   final VoidCallback onManual;
+  final VoidCallback onRelaySettings;
+  final RelayConfig relayConfig;
+  final String? relayError;
 
   @override
   Widget build(BuildContext context) {
+    final relayOn = relayConfig.isConfigured;
     return EtCard(
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
       child: Column(
@@ -531,15 +452,19 @@ class _EmptyBody extends StatelessWidget {
           const Icon(Symbols.wifi_tethering_rounded,
               size: 44, color: EtColors.muted),
           const SizedBox(height: 14),
-          const Text(
-            '正在搜索局域网设备',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          Text(
+            relayOn ? '正在搜索局域网与远程设备' : '正在搜索局域网设备',
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 8),
-          const Text(
-            '请确认服务端已启动，并与本机处于同一局域网。',
+          Text(
+            relayOn
+                ? (relayError != null
+                    ? '中继服务器连接失败：$relayError\n请检查设置中的中继地址与 Key，或确认服务端已上线。'
+                    : '请确认服务端已启动并连接了同一个中继器；未上线的服务端不会出现在列表中。')
+                : '请确认服务端已启动，并与本机处于同一局域网。\n需要跨公网远程观看？点击下方“连接中继器”进行配置。',
             textAlign: TextAlign.center,
-            style: TextStyle(color: EtColors.muted, fontSize: 13),
+            style: const TextStyle(color: EtColors.muted, fontSize: 13, height: 1.45),
           ),
           const SizedBox(height: 20),
           Wrap(
@@ -556,6 +481,11 @@ class _EmptyBody extends StatelessWidget {
                 label: '手动配对',
                 icon: Symbols.keyboard_rounded,
                 onPressed: onManual,
+              ),
+              EtOutlinedButton(
+                label: '连接中继器',
+                icon: Symbols.hub_rounded,
+                onPressed: onRelaySettings,
               ),
             ],
           ),
@@ -625,7 +555,7 @@ class _RoomTileState extends State<_RoomTile> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${widget.info.ip}:${widget.info.wsPort}',
+                        widget.info.addressLabel,
                         style: const TextStyle(
                           color: EtColors.muted,
                           fontSize: 13,
@@ -635,6 +565,28 @@ class _RoomTileState extends State<_RoomTile> {
                     ],
                   ),
                 ),
+                if (widget.info.remote) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: EtColors.primarySoft,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: EtColors.primary.withValues(alpha: 0.45)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Symbols.hub_rounded, size: 13, color: EtColors.primary),
+                        SizedBox(width: 4),
+                        Text(
+                          '远程',
+                          style: TextStyle(fontSize: 11.5, color: EtColors.primary, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 Icon(
                   Symbols.chevron_right_rounded,
                   color: _focused ? EtColors.primary : EtColors.muted,
@@ -819,6 +771,9 @@ class _PlayerView extends ConsumerWidget {
       if (stats.rttMs != null) {
         statsParts.add('${stats.rttMs!.toStringAsFixed(0)} ms');
       }
+      if (stats.path != null && stats.path!.isNotEmpty) {
+        statsParts.add(stats.path!);
+      }
     }
     return ColoredBox(
       color: Colors.black,
@@ -943,6 +898,157 @@ class _PlayerView extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+
+/// 输入 4 位配对码弹窗：由 State 持有控制器，避免弹窗关闭动画期间提前释放崩溃。
+class _CodeDialog extends StatefulWidget {
+  const _CodeDialog({required this.info});
+
+  final ServerInfo info;
+
+  @override
+  State<_CodeDialog> createState() => _CodeDialogState();
+}
+
+class _CodeDialogState extends State<_CodeDialog> {
+  final TextEditingController _code = TextEditingController();
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.info.name),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(
+            widget.info.addressLabel,
+            style: const TextStyle(color: EtColors.muted, fontSize: 13),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _code,
+            autofocus: true,
+            maxLength: 4,
+            textAlign: TextAlign.center,
+            keyboardType: TextInputType.number,
+            style: const TextStyle(
+              fontSize: 30,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 12,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+            decoration: const InputDecoration(
+              counterText: '',
+              hintText: '0000',
+              hintStyle: TextStyle(
+                fontSize: 30,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 12,
+                color: EtColors.border,
+              ),
+            ),
+            onSubmitted: (v) => Navigator.pop(context, v.trim()),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '输入服务端二维码下方的配对码',
+            style: TextStyle(color: EtColors.muted, fontSize: 13),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _code.text.trim()),
+          child: const Text('连接'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 手动配对弹窗：由 State 持有三个输入控制器。
+class _ManualPairDialog extends StatefulWidget {
+  const _ManualPairDialog();
+
+  @override
+  State<_ManualPairDialog> createState() => _ManualPairDialogState();
+}
+
+class _ManualPairDialogState extends State<_ManualPairDialog> {
+  final TextEditingController _ip = TextEditingController();
+  final TextEditingController _port =
+      TextEditingController(text: '${EtPorts.signaling}');
+  final TextEditingController _code = TextEditingController();
+
+  @override
+  void dispose() {
+    _ip.dispose();
+    _port.dispose();
+    _code.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.pop(context, [_ip.text, _port.text, _code.text]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('手动配对'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _ip,
+            autofocus: true,
+            decoration: const InputDecoration(hintText: '服务端地址'),
+            keyboardType: TextInputType.url,
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _port,
+            decoration: const InputDecoration(hintText: '端口'),
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _code,
+            maxLength: 4,
+            decoration: const InputDecoration(
+              hintText: '配对码',
+              counterText: '',
+            ),
+            keyboardType: TextInputType.number,
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('连接'),
+        ),
+      ],
     );
   }
 }

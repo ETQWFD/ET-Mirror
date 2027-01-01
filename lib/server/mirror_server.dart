@@ -5,6 +5,8 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/discovery.dart';
 import '../core/protocol.dart';
+import '../core/relay_config.dart';
+import '../core/relay_host.dart';
 import '../core/signaling.dart';
 import '../core/webrtc_tuning.dart';
 
@@ -12,9 +14,10 @@ enum ServerPhase { standby, starting, sharing }
 
 /// 一个已通过配对的观看端会话。
 class PeerSession {
-  PeerSession({required this.conn});
+  PeerSession({required this.conn, required this.relayConfig});
 
   final SignalingConnection conn;
+  final RelayConfig relayConfig;
   RTCPeerConnection? pc;
 
   /// 远端 answer 尚未设置前先到的 ICE 候选，等远端描述就绪后再补加。
@@ -47,6 +50,11 @@ class MirrorServer {
   ServerPhase phase = ServerPhase.standby;
   String? lastError;
 
+  /// 连接中继器配置：默认未配置，只允许局域网直连。
+  RelayConfig relayConfig = RelayConfig.empty;
+  String relayDeviceId = '';
+  RelayHostClient? _relayHost;
+
   SignalingServer? _signaling;
   DiscoveryResponder? _discovery;
   MediaStream? _screenStream;
@@ -55,7 +63,7 @@ class MirrorServer {
   final Map<String, PeerSession> _peers = {};
 
   /// 外部注入：收到配对请求时弹确认框，返回 true 才放行。
-  Future<bool> Function(String device, String code)? onConfirmPair;
+  Future<bool> Function(String device, String code, String remoteIp)? onConfirmPair;
 
   /// 状态变化通知。
   void Function()? onChanged;
@@ -75,8 +83,41 @@ class MirrorServer {
   List<String> get viewerNames =>
       _peers.values.map((p) => p.device).toList(growable: false);
   bool get isSharing => phase == ServerPhase.sharing;
+  RelayHostPhase get relayPhase => _relayHost?.phase ?? RelayHostPhase.disabled;
+  String? get relayError => _relayHost?.error;
 
   void _notify() => onChanged?.call();
+
+  /// 应用中继配置：未配置时断开中继（仅局域网）；配置后注册到中继服务器。
+  Future<void> configureRelay({
+    required RelayConfig config,
+    required String deviceId,
+    String? deviceName,
+  }) async {
+    relayConfig = config;
+    if (deviceId.isNotEmpty) relayDeviceId = deviceId;
+    _relayHost ??= RelayHostClient(
+      onRawMessage: _handleRelayRaw,
+      onConnectionClosed: _handleDisconnected,
+      onStatusChanged: _notify,
+    );
+    await _relayHost!.configure(
+      config: config,
+      deviceId: relayDeviceId,
+      deviceName: deviceName ?? roomName,
+    );
+    _notify();
+  }
+
+  Future<void> _handleRelayRaw(SignalingConnection conn, dynamic raw) {
+    return dispatchSignalingRaw(
+      conn,
+      raw,
+      onPair: _handlePair,
+      onAnswer: _handleAnswer,
+      onIce: _handleIce,
+    );
+  }
 
   Future<void> start() async {
     // 兜底：若入口 main() 尚未调用，确保在首个 PeerConnection 前设置好低延迟参数
@@ -121,6 +162,7 @@ class MirrorServer {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return;
     roomName = trimmed;
+    _relayHost?.updateDeviceName(trimmed);
     _notify();
   }
 
@@ -142,7 +184,7 @@ class MirrorServer {
       return;
     }
     // 配对码正确：交给 UI 弹确认框，用户确认后才放行
-    final approved = await (onConfirmPair?.call(device, code) ?? Future.value(false));
+    final approved = await (onConfirmPair?.call(device, code, conn.remoteIp) ?? Future.value(false));
     if (!approved || conn.closed) {
       conn.sendOp(Ops.pairDenied, {'reason': 'user_denied'});
       return;
@@ -152,7 +194,7 @@ class MirrorServer {
   }
 
   Future<void> _startSession(SignalingConnection conn) async {
-    final session = PeerSession(conn: conn);
+    final session = PeerSession(conn: conn, relayConfig: relayConfig);
     _peers[conn.id] = session;
     try {
       // 自动监控已启动时直接复用现有流；若启动时未授权，这里会再次尝试。
@@ -163,11 +205,9 @@ class MirrorServer {
         _notify();
         return;
       }
-      final pc = await createPeerConnection({
-        // 局域网直连：禁用 STUN/TURN，只走 host candidate，避免公网探测带来的额外延迟
-        'iceServers': <dynamic>[],
-        'sdpSemantics': 'unified-plan',
-      });
+      // 未配置中继时 iceServers 为空（仅局域网 host candidate，零公网探测延迟）；
+      // 配置后按 STUN/TURN、IPv6 与 P2P/强制中继开关下发 ICE 策略。
+      final pc = await createPeerConnection(session.relayConfig.iceConfiguration());
       session.pc = pc;
       _bindPeerEvents(session, pc);
       await _attachStream(pc, stream);
@@ -344,7 +384,10 @@ class MirrorServer {
     final pc = session?.pc;
     if (session == null || pc == null) return;
     try {
-      await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+      await pc.setRemoteDescription(RTCSessionDescription(
+        sanitizeRemoteSdp(sdp, session.relayConfig),
+        'answer',
+      ));
       session.remoteReady = true;
       // 补加先到的 ICE 候选放到后台，不阻塞信令循环
       unawaited(_drainIce(session));
@@ -357,6 +400,7 @@ class MirrorServer {
   Future<void> _handleIce(SignalingConnection conn, IcePayload ice) async {
     final session = _peers[conn.id];
     if (session == null) return;
+    if (!allowIceCandidate(ice.candidate, session.relayConfig)) return;
     if (!session.remoteReady || session.pc == null) {
       session.pendingIce.add(ice);
       return;
@@ -386,6 +430,7 @@ class MirrorServer {
     pc.onIceCandidate = (candidate) {
       final c = candidate.candidate;
       if (c == null || c.isEmpty) return;
+      if (!allowIceCandidate(c, session.relayConfig)) return;
       session.conn.sendOp(Ops.ice, {
         'candidate': c,
         'sdpMid': candidate.sdpMid,
@@ -460,6 +505,8 @@ class MirrorServer {
   }
 
   Future<void> dispose() async {
+    await _relayHost?.stop();
+    _relayHost = null;
     await stopSharing();
     await _signaling?.stop();
     _signaling = null;

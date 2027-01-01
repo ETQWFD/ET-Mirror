@@ -6,15 +6,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-VERSION="1.1.2"
+VERSION="1.2.0"
 ARCH="amd64"
 DIST="$ROOT/dist/linux"
 FLUTTER_BIN="${FLUTTER_BIN:-/home/user/dev/flutter/bin/flutter}"
 
 role_meta() {
   case "$1" in
-    server) NAME_ZH="ETOS Mirror 服务端"; DESC="共享本机屏幕，向局域网内的观看端实时投屏" ;;
-    client) NAME_ZH="ETOS Mirror 客户端"; DESC="发现并观看局域网内服务端投屏的实时画面" ;;
+    server) NAME_ZH="ETOS Mirror 服务端"; DESC="共享本机屏幕，向局域网或自部署中继的远程观看端实时投屏" ;;
+    client) NAME_ZH="ETOS Mirror 客户端"; DESC="发现并观看局域网或中继远程服务端的实时画面" ;;
     *) echo "unknown role: $1" >&2; exit 1 ;;
   esac
 }
@@ -90,9 +90,9 @@ Installed-Size: $size_kb
 Depends: libgtk-3-0, libayatana-appindicator3-1, libdbusmenu-gtk3-4, libepoxy0, libgbm1, libegl1, libx11-6, libxcb-randr0, libxrandr2, libxcomposite1, libxdamage1, libxfixes3, libxinerama1, libxi6, libxcursor1, libwayland-client0, libglib2.0-0, libgdk-pixbuf-2.0-0, libatspi2.0-0, libfontconfig1, libstdc++6
 Recommends: pulseaudio | pipewire-pulse
 Maintainer: ET <by ET>
-Description: $NAME_ZH - 局域网实时投屏
+Description: $NAME_ZH - 局域网 / 中继远程实时投屏
  ET Mirror 局域网实时投屏：$DESC。
- 通过 UDP 45678 局域网发现、WebSocket 45679 信令、WebRTC 局域网直连传屏。
+ 局域网：UDP 45678 发现、WebSocket 45679 信令、WebRTC 直连；远程：自部署 ET Relay（WebSocket 45680 + STUN/TURN 3478）与 WebRTC 打洞/中继。
 EOF
 
   dpkg-deb --root-owner-group --build "$debroot" "$DIST/${pkg}_${VERSION}_${ARCH}.deb" >/dev/null

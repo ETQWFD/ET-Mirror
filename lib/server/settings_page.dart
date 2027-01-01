@@ -5,10 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../app/license_page.dart';
+import '../app/relay_ui.dart';
 import '../app/role_icon.dart';
 import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
+import '../core/relay_host.dart';
 import '../core/update_service.dart';
 import 'server_controller.dart';
 
@@ -55,6 +57,52 @@ class _ServerSettingsPageState extends ConsumerState<ServerSettingsPage>
     final ok =
         await ref.read(serverControllerProvider.notifier).checkBatteryWhitelist();
     if (mounted) setState(() => _batteryOk = ok);
+  }
+
+  Future<void> _openRelaySettings() async {
+    final controller = ref.read(serverControllerProvider.notifier);
+    final current = ref.read(serverControllerProvider);
+    final result = await showRelaySettingsDialog(
+      context,
+      initial: current.relayConfig,
+      role: 'server',
+      deviceId: current.relayDeviceId,
+    );
+    if (!mounted || result == null) return;
+    await controller.updateRelayConfig(result);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result.isConfigured
+          ? '中继配置已保存并立即生效，正在连接中继服务器…'
+          : '已清除中继配置，当前仅支持局域网直连'),
+    ));
+  }
+
+  String _relayStatus(ServerState state) {
+    if (!state.relayConfig.isConfigured) return '未配置（仅局域网直连）';
+    switch (state.relayPhase) {
+      case RelayHostPhase.disabled:
+        return '未连接中继服务器';
+      case RelayHostPhase.connecting:
+        return '正在连接中继服务器…';
+      case RelayHostPhase.online:
+        return '已连接中继服务器 · 远程 ID ${state.relayDeviceId}';
+      case RelayHostPhase.error:
+        return state.relayError ?? '连接中继服务器失败，正在自动重试…';
+    }
+  }
+
+  Color _relayColor(ServerState state) {
+    if (!state.relayConfig.isConfigured) return EtColors.muted;
+    switch (state.relayPhase) {
+      case RelayHostPhase.online:
+        return EtColors.success;
+      case RelayHostPhase.connecting:
+      case RelayHostPhase.disabled:
+        return EtColors.warn;
+      case RelayHostPhase.error:
+        return EtColors.danger;
+    }
   }
 
   Future<void> _save() async {
@@ -139,6 +187,20 @@ class _ServerSettingsPageState extends ConsumerState<ServerSettingsPage>
                                 ],
                               ),
                             ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        _Section(
+                          title: '连接中继器',
+                          child: RelayConfigPanel(
+                            role: 'server',
+                            config: state.relayConfig,
+                            statusText: _relayStatus(state),
+                            statusColor: _relayColor(state),
+                            detailText: state.relayConfig.isConfigured
+                                ? '远程 ID：${state.relayDeviceId}（远程客户端在列表中选择本机或填写此 ID）'
+                                : null,
+                            onConfigure: _openRelaySettings,
                           ),
                         ),
                         const SizedBox(height: 16),
@@ -232,7 +294,7 @@ class _ServerSettingsPageState extends ConsumerState<ServerSettingsPage>
                                     ),
                                     SizedBox(height: 4),
                                     Text(
-                                      '局域网实时投屏 · 版本 ${AppInfo.version}',
+                                      '局域网 / 中继远程实时投屏 · 版本 ${AppInfo.version}',
                                       style: TextStyle(
                                         color: EtColors.muted,
                                         fontSize: 13,
