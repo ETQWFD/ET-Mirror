@@ -3,10 +3,12 @@ import 'package:et_mirror/client/client_controller.dart';
 import 'package:et_mirror/client/client_ui.dart';
 import 'package:et_mirror/client/mirror_client.dart';
 import 'package:et_mirror/core/protocol.dart';
+import 'package:et_mirror/core/video_quality.dart';
 import 'package:et_mirror/server/mirror_server.dart';
 import 'package:et_mirror/server/server_controller.dart';
 import 'package:et_mirror/server/server_ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,6 +19,41 @@ class _FakeClientController extends ClientController {
 
   @override
   ClientState build() => initial;
+}
+
+class _CapturingClientController extends ClientController {
+  _CapturingClientController(this.initial);
+
+  final ClientState initial;
+  VideoQualityPreset? selected;
+
+  @override
+  ClientState build() => initial;
+
+  @override
+  Future<void> setQuality(VideoQualityPreset preset) async {
+    selected = preset;
+  }
+}
+
+class _MutableServerController extends ServerController {
+  _MutableServerController(this.initial);
+
+  final ServerState initial;
+  bool? resolved;
+
+  @override
+  ServerState build() => initial;
+
+  void showPrompt(PairPrompt prompt) {
+    state = state.copyWith(prompt: prompt);
+  }
+
+  @override
+  void resolvePrompt(bool approve) {
+    resolved = approve;
+    state = state.copyWith(prompt: null);
+  }
 }
 
 class _FakeServerController extends ServerController {
@@ -133,6 +170,140 @@ void main() {
       expect(find.text('断开'), findsOneWidget);
       expect(find.textContaining('1280×720'), findsOneWidget);
       expect(find.textContaining('30 fps'), findsOneWidget);
+    });
+
+    testWidgets('客户端播放页可切换画质（含 4K 原画）', (tester) async {
+      await _setPhoneSize(tester);
+      final controller = _CapturingClientController(const ClientState(
+        servers: <ServerInfo>[],
+        phase: ClientPhase.streaming,
+        roomName: 'ETOS Mirror',
+        quality: VideoQualityPreset.fhd1080,
+        stats: VideoStats(rttMs: 8, fps: 30, width: 1920, height: 1080),
+      ));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          clientControllerProvider.overrideWith(() => controller),
+        ],
+        child: MaterialApp(
+          theme: buildEtTheme(),
+          home: const ClientPage(enableDesktopShell: false, autoCheckUpdate: false),
+        ),
+      ));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('1080P'), findsOneWidget);
+      await tester.tap(find.byTooltip('切换画质'));
+      await tester.pumpAndSettle();
+      expect(find.text('4K 原画'), findsOneWidget);
+      expect(find.text('1080P 超清'), findsOneWidget);
+      expect(find.text('720P 高清'), findsOneWidget);
+      expect(find.text('480P 流畅'), findsOneWidget);
+      expect(find.text('自动'), findsOneWidget);
+      await tester.tap(find.text('4K 原画'));
+      await tester.pumpAndSettle();
+      expect(controller.selected, VideoQualityPreset.uhd4k);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('客户端播放页放大按钮在 1x 与 2x 间切换', (tester) async {
+      await _setPhoneSize(tester);
+      await tester.pumpWidget(_wrapClient(const ClientState(
+        servers: <ServerInfo>[],
+        phase: ClientPhase.streaming,
+        roomName: 'ETOS Mirror',
+        stats: VideoStats(rttMs: 8, fps: 30, width: 1280, height: 720),
+      )));
+      await tester.pump();
+      expect(find.text('放大'), findsOneWidget);
+      await tester.tap(find.text('放大'));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('1×'), findsOneWidget);
+      expect(find.text('放大'), findsNothing);
+      await tester.tap(find.text('1×'));
+      await tester.pump();
+      expect(find.text('放大'), findsOneWidget);
+    });
+
+    testWidgets('进入播放页自动申请横屏与沉浸式，退出后恢复竖屏', (tester) async {
+      final calls = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          calls.add(call);
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      });
+      await _setPhoneSize(tester);
+      await tester.pumpWidget(_wrapClient(const ClientState(
+        servers: <ServerInfo>[],
+        phase: ClientPhase.streaming,
+        roomName: 'ETOS Mirror',
+      )));
+      await tester.pump();
+      final orientationCalls = calls
+          .where((c) => c.method == 'SystemChrome.setPreferredOrientations')
+          .toList();
+      expect(orientationCalls, isNotEmpty);
+      expect(
+        orientationCalls.last.arguments,
+        containsAll(<String>['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight']),
+      );
+      expect(
+        calls.any((c) =>
+            c.method == 'SystemChrome.setEnabledSystemUIMode' &&
+            c.arguments == 'SystemUiMode.immersiveSticky'),
+        isTrue,
+      );
+      // 退出播放页：销毁时恢复竖屏并退出沉浸式。
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      final afterExit = calls
+          .where((c) => c.method == 'SystemChrome.setPreferredOrientations')
+          .toList();
+      expect(afterExit.last.arguments, <String>['DeviceOrientation.portraitUp']);
+      expect(
+        calls.any((c) =>
+            c.method == 'SystemChrome.setEnabledSystemUIMode' &&
+            c.arguments == 'SystemUiMode.edgeToEdge'),
+        isTrue,
+      );
+    });
+
+    testWidgets('服务端收到局域网配对请求后弹出确认框并可确认', (tester) async {
+      await _setPhoneSize(tester);
+      final controller = _MutableServerController(_serverState(connected: 0));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          serverControllerProvider.overrideWith(() => controller),
+        ],
+        child: MaterialApp(
+          theme: buildEtTheme(),
+          home: const ServerPage(enableDesktopShell: false, autoCheckUpdate: false),
+        ),
+      ));
+      await tester.pump();
+      controller.showPrompt(PairPrompt(
+        device: '局域网测试设备',
+        code: '5375',
+        ip: '192.168.3.50',
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('配对请求'), findsOneWidget);
+      expect(find.text('局域网测试设备'), findsOneWidget);
+      expect(find.text('5375'), findsWidgets);
+      await tester.tap(find.text('确认'));
+      await tester.pumpAndSettle();
+      expect(controller.resolved, isTrue);
+      expect(find.text('配对请求'), findsNothing);
     });
 
     testWidgets('服务端实时监控首页（含设备与二维码）窄屏不溢出', (tester) async {

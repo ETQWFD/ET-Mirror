@@ -14,13 +14,19 @@ class EtPorts {
 ///   C -> 广播 `ET_DISCOVER`
 ///   S -> 单播 `{"t":"ET_ANNOUNCE","id":"<uuid>","name":"<房间名>","wsPort":45679}`
 /// 信令阶段（WebSocket JSON 文本帧）：
-///   C -> S `{"op":"pair","code":"1234","device":"<设备名>","via":"qr"|"lan"}`
+///   C -> S `{"op":"pair","code":"1234","device":"<设备名>","via":"qr"|"lan","cid":"<客户端ID>","quality":"auto|4k|1080p|720p|480p"}`
 ///     - `via:"qr"`：扫码配对，二维码自带配对码，服务端自动放行、不弹确认框
-///     - `via:"lan"`（或缺省）：局域网搜索配对，必须校验配对码并由服务端用户确认
+///     - `via:"lan"`（或缺省）：局域网搜索配对；首次连接必须校验配对码并由服务端
+///       用户确认，成功配对过的受信任设备（同一 `cid`）下次输入正确配对码即自动放行
+///     - `cid`：客户端持久化的匿名设备标识，用于记住已信任设备并免去重复确认
+///     - `quality`：客户端期望画质，服务端首次建立连接即按该档位编码，避免连上后再重协商
 ///   S -> C `{"op":"pair_denied","reason":"..."}` / `{"op":"pair_ok"}`
 ///   S -> C `{"op":"offer","sdp":"..."}`
 ///   C -> S `{"op":"answer","sdp":"..."}`
 ///   双向  `{"op":"ice","candidate":"...","sdpMid":"...","sdpMLineIndex":0}`
+///   C -> S `{"op":"quality","quality":"auto"|"4k"|"1080p"|"720p"|"480p"}`
+///   S -> C `{"op":"quality_ok","quality":"...","applied":true}`
+
 class Ops {
   static const String discover = 'ET_DISCOVER';
   static const String announce = 'ET_ANNOUNCE';
@@ -32,6 +38,8 @@ class Ops {
   static const String offer = 'offer';
   static const String answer = 'answer';
   static const String ice = 'ice';
+  static const String quality = 'quality';
+  static const String qualityOk = 'quality_ok';
 }
 
 /// 二维码内容：`etmirror://pair?id=<uuid>&ip=<ip>&port=45679&code=<4位数字>`
@@ -148,6 +156,28 @@ class IcePayload {
     'sdpMid': sdpMid,
     'sdpMLineIndex': sdpMLineIndex,
   };
+}
+
+/// 服务端本地持久化“已信任客户端 ID”的 SharedPreferences 键。
+const String trustedClientsPrefsKey = 'trusted_clients_v1';
+
+/// 规整客户端设备标识：仅允许 8-64 位字母/数字/`-`/`_`，无效返回空串。
+String normalizeClientId(Object? raw) {
+  final id = '${raw ?? ''}'.trim();
+  if (id.length < 8 || id.length > 64) return '';
+  if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(id)) return '';
+  return id;
+}
+
+/// 配对是否无需服务端再弹窗确认：扫码配对，或已信任设备再次使用正确配对码。
+bool shouldAutoApprovePair({
+  required bool fromQr,
+  required String clientId,
+  required Set<String> trustedClientIds,
+}) {
+  if (fromQr) return true;
+  final cid = normalizeClientId(clientId);
+  return cid.isNotEmpty && trustedClientIds.contains(cid);
 }
 
 /// 生成随机 4 位配对码（1000 - 9999）。

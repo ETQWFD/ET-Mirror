@@ -2,15 +2,15 @@
 #
 # 前置：Flutter SDK 3.47.7、Visual Studio 2022（“使用 C++ 的桌面开发”）、NSIS 3（makensis）
 # 用法（PowerShell，在仓库根目录）：
-#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.2.1
-#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.2.1
+#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.2.2
+#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.2.2
 # 产物（dist\windows\）：
 #   ET-Mirror-<Server|Client>-Setup-<Version>-x64.exe            NSIS 安装包（RequestExecutionLevel=admin/user）
 #   ET-Mirror-<Server|Client>-<Version>-windows-x64-portable.zip  免安装便携包
 param(
   [ValidateSet('server', 'client')]
   [string]$Role = 'server',
-  [string]$Version = '1.2.1'
+  [string]$Version = '1.2.2'
 )
 
 $ErrorActionPreference = 'Stop'

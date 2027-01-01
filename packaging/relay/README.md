@@ -1,6 +1,6 @@
-# ET Relay 自部署中继服务器（ET Mirror v1.2.1）
+# ET Relay 自部署中继服务器（ET Mirror v1.2.2）
 
-ET Mirror 默认**不配置中继**，只支持同一局域网内直连。配置“连接中继器”后，服务端（手机/电脑发送端）与客户端（观看端）可以通过你自己的公网服务器跨网络观看实时画面。
+ET Mirror 默认**不配置中继**，只支持同一局域网内直连。配置「连接中继器」后，服务端（共享屏幕的一端）与客户端（观看端）可以通过你自己的公网服务器跨网络观看实时画面。
 
 本目录提供可直接部署的中继服务器，包含两部分能力：
 
@@ -9,7 +9,7 @@ ET Mirror 默认**不配置中继**，只支持同一局域网内直连。配置
 | `et-relay-server` | ID 服务器 + WebSocket 信令中继 + 设备目录 API | TCP 45680 |
 | coturn（由一键脚本安装） | STUN（UDP 打洞探测）+ TURN（严格 NAT/强制中继时转发） | TCP/UDP 3478、UDP 49160–49200 |
 
-> 单独运行 `et-relay-server` 就能完成远程配对、设备发现与公网直连信令；coturn 负责 UDP 打洞与 TURN 兜底。推荐直接用一键脚本同时部署两者。
+> 单独运行 `et-relay-server` 就能完成远程配对、设备发现、公网直连信令与 HTTPS/WSS；coturn 负责 UDP 打洞与 TURN 兜底。推荐使用一键脚本同时部署两者。
 
 ## 一、Linux 服务器一键部署（推荐）
 
@@ -23,7 +23,7 @@ ET Mirror 默认**不配置中继**，只支持同一局域网内直连。配置
 
 ```bash
 chmod +x deploy_relay.sh et-relay-server-linux-x64
-sudo bash deploy_relay.sh
+sudo bash deploy_relay.sh --host "relay.example.com"
 ```
 
 脚本会自动：
@@ -41,35 +41,71 @@ sudo bash deploy_relay.sh
 sudo bash deploy_relay.sh --key "你的随机密钥至少8位" --host "relay.example.com" --public-ip "203.0.113.10"
 ```
 
+### 直接启用 HTTPS / WSS（推荐，1.2.2 新增）
+
+中继服务器自身支持 TLS，传入证书与私钥即可，不需要再架设 Nginx / Caddy：
+
+```bash
+sudo bash deploy_relay.sh --host "relay.example.com" \
+  --tls-cert /etc/letsencrypt/live/relay.example.com/fullchain.pem \
+  --tls-key  /etc/letsencrypt/live/relay.example.com/privkey.pem
+```
+
+- 脚本会把证书安装到 `/etc/et-relay/tls/relay.crt`、私钥到 `/etc/et-relay/tls/relay.key`（权限 600），并把路径写入 `/etc/et-relay/relay.env` 的 `ET_RELAY_TLS_CERT` / `ET_RELAY_TLS_KEY`。
+- 证书域名必须与 App 里填写的服务器域名一致（支持标准 SAN 证书；不支持自签名证书直接用于 App）。
+- 续期证书后重新运行一次脚本并传入新的证书文件，或手动替换 `/etc/et-relay/tls/` 后执行 `systemctl restart et-relay`。
+- 启用 TLS 后，App 里填写：
+  - ID 服务器：`relay.example.com:45680`
+  - 中继服务器：`wss://relay.example.com:45680/ws`
+  - API 服务器：`https://relay.example.com:45680`
+
+### 云服务器安全组
+
 部署完成后，在云厂商控制台的安全组中放行：
 
-- TCP `45680`：中继信令与设备目录 API；
+- TCP `45680`：中继信令、设备目录 API（以及 HTTPS/WSS）；
 - TCP `3478`、UDP `3478`：STUN/TURN；
 - UDP `49160-49200`：TURN 中继端口段；
 - 如需 IPv6 直连，请同时放行上述端口的 IPv6 流量。
 
 ## 二、Windows 服务器部署中继
 
-仓库 Release `relay-v1.2.1` 提供 `et-relay-server-windows-x64.exe`。
+仓库 Release `relay-v1.2.2` 提供 `et-relay-server-windows-x64.exe`。
 
 ```powershell
 .\et-relay-server-windows-x64.exe --key "你的随机密钥至少8位" --port 45680
 ```
 
-- 该二进制只包含 ID/中继/API 服务（TCP 45680），**不包含 STUN/TURN**。双方都有公网 IPv4/IPv6（或同局域网）时可直接 P2P 直连，无需 coturn；若需要 UDP 打洞或强制中继，请另装 coturn 并把 `static-auth-secret` 设为同一个 Key。
-- 放行 Windows 防火墙入站 TCP 45680（以及 coturn 的 3478、49160–49200）。
+启用直连 HTTPS / WSS：
+
+```powershell
+.\et-relay-server-windows-x64.exe --key "你的随机密钥至少8位" --port 45680 `
+  --tls-cert C:\et-relay\fullchain.pem --tls-key C:\et-relay\privkey.pem
+```
+
+- 该二进制包含 ID/目录/中继/API 与 HTTPS/WSS（TCP 45680），**不包含 STUN/TURN**。双方都有公网 IPv4/IPv6（或同局域网）时可直接 P2P 直连，无需 coturn；若需要 UDP 打洞或强制中继，请另装 coturn 并把 `static-auth-secret` 设为同一个 Key。
+- 放行 Windows 防火墙入站端口（管理员 PowerShell）：
+
+```powershell
+New-NetFirewallRule -DisplayName "ET Relay TCP 45680" -Direction Inbound -Protocol TCP -LocalPort 45680 -Action Allow
+# 如本机同时运行 coturn：
+New-NetFirewallRule -DisplayName "ET Relay TURN 3478" -Direction Inbound -Protocol TCP -LocalPort 3478 -Action Allow
+New-NetFirewallRule -DisplayName "ET Relay TURN 3478 UDP" -Direction Inbound -Protocol UDP -LocalPort 3478 -Action Allow
+New-NetFirewallRule -DisplayName "ET Relay TURN Media" -Direction Inbound -Protocol UDP -LocalPort 49160-49200 -Action Allow
+```
+
 - 长期运行建议用 `nssm` 注册为 Windows 服务，或使用 Linux 云服务器一键脚本。
 
 ## 三、App 里怎么填写（服务端与客户端相同）
 
 打开 ET Mirror 服务端 / 客户端 → **设置 → 连接中继器**，在弹窗中填写：
 
-| 字段 | 示例 | 说明 |
-| --- | --- | --- |
-| ID 服务器 | `relay.example.com:45680` 或 `203.0.113.10:45680` | 提供设备目录与信令入口；可省略端口（默认 45680） |
-| 中继服务器 | `relay.example.com:45680` 或 `wss://relay.example.com/ws` | WebSocket 中继地址；无协议头时自动使用 `ws://` 并补 `/ws` |
-| API 服务器 | `http://relay.example.com:45680` | 留空时自动按 ID 服务器推导为 `http://<ID服务器>` |
-| Key | 与 `deploy_relay.sh` 打印的一致 | 至少 8 位、可见 ASCII 字符；服务端与客户端必须完全一致 |
+| 字段 | 明文示例 | TLS 直连示例 | 说明 |
+| --- | --- | --- | --- |
+| ID 服务器 | `relay.example.com:45680` | `relay.example.com:45680` | 提供设备目录与信令入口；可省略端口（默认 45680） |
+| 中继服务器 | `relay.example.com:45680` | `wss://relay.example.com:45680/ws` | WebSocket 中继地址；无协议头时自动使用 `ws://` 并补 `/ws` |
+| API 服务器 | `http://relay.example.com:45680` | `https://relay.example.com:45680` | 留空时按 ID 服务器推导；使用 TLS 时必须显式填写 `https://` |
+| Key | 与 `deploy_relay.sh` 打印的一致 | 同左 | 至少 8 位可见 ASCII 字符；服务端与客户端必须完全一致 |
 
 弹窗下方三个开关（保存后立即真实生效）：
 
@@ -79,15 +115,15 @@ sudo bash deploy_relay.sh --key "你的随机密钥至少8位" --host "relay.exa
 
 保存后：
 
-- **服务端**：设置页状态变为“正在连接中继服务器…”→“已连接中继服务器 · 远程 ID xxxxxxxxx”；主界面“中继状态”同步显示。远程客户端看到的服务端远程 ID 也是这 9 位数字。
-- **客户端**：设置页状态显示“已连接中继服务器 · 发现 N 台远程服务端”；客户端首页设备列表顶部出现带“远程”标记的服务端，点击后输入服务端屏幕上显示的 4 位配对码，服务端弹窗确认即可观看。
-- 点“清除中继配置（仅使用局域网）”或清空后确认：立刻断开中继并恢复为仅局域网直连（不发任何 STUN/TURN 探测）。
+- **服务端**：设置页状态变为「正在连接中继服务器…」→「已连接中继服务器 · 远程 ID xxxxxxxxx」；主界面「中继状态」同步显示。远程客户端看到的服务端远程 ID 也是这 9 位数字。
+- **客户端**：设置页状态显示「已连接中继服务器 · 发现 N 台远程服务端」；客户端首页设备列表顶部出现带「远程」标记的服务端，点击后输入服务端屏幕上显示的 4 位配对码，服务端弹窗确认即可观看；扫描二维码则自动获取配对码并直接配对，无需服务端确认。
+- 点「清除中继配置（仅使用局域网）」或清空后确认：立刻断开中继并恢复为仅局域网直连（不发任何 STUN/TURN 探测）。
 
 > 服务端必须配置中继器并成功上线后，远程客户端才能看到它并观看直播；服务端不配置时只支持局域网。
 
-## 四、部署 HTTPS / WSS（可选但推荐）
+## 四、通过 Nginx / Caddy 反向代理（可选）
 
-`deploy_relay.sh` 直接暴露明文 HTTP/WS。对公网提供服务时建议用 Nginx 或 Caddy 反向代理 45680 并申请证书：
+不启用中继内置 TLS 时，也可以在前面架设 Nginx 或 Caddy 申请证书：
 
 - `API 服务器` 填 `https://你的域名`
 - `中继服务器` 填 `wss://你的域名/ws`（反向代理需要开启 WebSocket Upgrade，`/ws` 反代到 `http://127.0.0.1:45680`）
@@ -112,8 +148,10 @@ location / {
 ## 五、验证与运维
 
 ```bash
-# 健康检查
+# 健康检查（明文）
 curl http://127.0.0.1:45680/health
+# 健康检查（TLS）
+curl https://relay.example.com:45680/health
 
 # 查看在线服务端目录（需 Key）
 curl -H "x-et-key: 你的Key" http://127.0.0.1:45680/api/devices
@@ -124,25 +162,44 @@ journalctl -u et-relay -n 100 --no-pager
 tail -n 100 /var/log/turnserver.log
 ```
 
-预期 `/health` 返回示例：
+预期 `/health` 返回示例（`tls` 在启用 HTTPS/WSS 后为 `true`）：
 
 ```json
-{"ok":true,"service":"et-relay","name":"ET Relay","version":"1.2.1","protocol":1,"stunPort":3478,"turnPort":3478,"devices":0,"sessions":0}
+{"ok":true,"service":"et-relay","name":"ET Relay","version":"1.2.2","protocol":1,"tls":true,"stunPort":3478,"turnPort":3478,"devices":0,"sessions":0}
 ```
+
+部署前或改配置后可先运行自检（使用临时端口，不影响正在运行的服务）：
+
+```bash
+./et-relay-server-linux-x64 --check --key "你的Key"
+./et-relay-server-linux-x64 --check --key "你的Key" --tls-cert /etc/et-relay/tls/relay.crt --tls-key /etc/et-relay/tls/relay.key
+```
+
+自检通过会输出 `ET Relay 1.2.2 自检通过：…`；证书路径错误、私钥不匹配或端口无法监听时会返回非零退出码并打印原因。
 
 ## 六、协议与安全说明
 
-- WebSocket：`ws(s)://<host>:45680/ws?role=host&id=<远程ID>&name=<设备名>` 为服务端注册；`...?role=client` 为客户端，先发 `{"op":"connect","target":"<远程ID>"}`，之后中继原样透传 `pair / pair_ok / pair_denied / offer / answer / ice` JSON 信令。
+- WebSocket：`ws(s)://<host>:45680/ws?role=host&id=<远程ID>&name=<设备名>` 为服务端注册；`...?role=client` 为客户端，先发 `{"op":"connect","target":"<远程ID>"}`，之后中继原样透传 `pair / pair_ok / pair_denied / offer / answer / ice / quality / quality_ok` JSON 信令。
 - 设备目录与信令均要求 `x-et-key` 请求头（或 `?key=`）与 `--key` 一致；Key 错误返回 401。
+- Key 至少 8 位且只允许可见 ASCII 字符（字母、数字、符号）；建议使用 `openssl rand -hex 16` 生成的随机密钥。
 - WebRTC 媒体流为端到端 DTLS-SRTP 加密；TURN 转发只看到加密后的媒体包。强制 TURN 转发时带宽由你的服务器承担，建议按观看人数选择带宽。
-- 请使用长随机 Key、妥善保管 `/etc/et-relay/relay.env`，不要把 Key 提交到公开仓库。
+- 请妥善保管 `/etc/et-relay/relay.env` 与 `/etc/et-relay/tls/relay.key`，不要把 Key 或私钥提交到公开仓库。
 - 中继服务器只负责信令转发与设备目录，不保存屏幕内容。
 
 ## 七、命令行参数
 
 ```text
 et-relay-server --key <预共享密钥> [--port 45680] [--bind 0.0.0.0]
-环境变量：ET_RELAY_KEY、ET_RELAY_PORT、ET_RELAY_BIND
+                [--tls-cert fullchain.pem --tls-key privkey.pem] [--check]
+环境变量：ET_RELAY_KEY、ET_RELAY_PORT、ET_RELAY_BIND、
+          ET_RELAY_TLS_CERT、ET_RELAY_TLS_KEY
 ```
+
+- `--key`：必填，至少 8 位可见 ASCII 字符。
+- `--port`：默认 45680。
+- `--bind`：默认监听双栈 IPv4 + IPv6；可填 `0.0.0.0` 或 `::`。
+- `--tls-cert` / `--tls-key`：必须同时提供，启用后直接提供 HTTPS / WSS。
+- `--check`：验证 Key、证书与监听（临时端口），通过后退出，不启动常驻服务。
+- `--version` / `--help`：查看版本与帮助。
 
 Ubuntu 22.04+ 的 coturn 若因权限无法写入日志，可检查 `/var/log/turnserver.log` 属主为 `turnserver`，或在 `/etc/turnserver.conf` 中临时注释 `log-file` 让日志进入 journald。

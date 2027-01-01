@@ -11,6 +11,8 @@ import '../core/app_info.dart';
 /// - WebSocket `ws://<host>:45680/ws?role=client`：客户端发送
 ///   `{"op":"connect","target":"<远程ID>"}` 后，与目标服务端透明转发信令 JSON。
 /// - HTTP `GET /health`：健康检查；`GET /api/devices`（需 x-et-key）：在线设备列表。
+/// - 配置 `tlsCertPath` + `tlsKeyPath` 后直接以 HTTPS/WSS 对外提供服务，
+///   无需再架设 Nginx/Caddy 反向代理。
 ///
 /// 鉴权：所有 WebSocket 与 `/api/*` 请求需携带 `x-et-key` 请求头（或 `?key=`）。
 /// STUN/TURN 由同机部署的 coturn 提供（见 packaging/relay/deploy_relay.sh），
@@ -21,12 +23,20 @@ class RelayServer {
     this.port = 45680,
     this.bindAddress,
     this.log,
+    this.tlsCertPath,
+    this.tlsKeyPath,
   });
 
   final String key;
   final int port;
   final String? bindAddress;
   final void Function(String message)? log;
+
+  /// 可选：PEM 证书链与私钥路径；两者必须同时提供。
+  final String? tlsCertPath;
+  final String? tlsKeyPath;
+
+  bool get isTls => (tlsCertPath?.trim().isNotEmpty ?? false);
 
   HttpServer? _http;
   int _seq = 0;
@@ -40,23 +50,47 @@ class RelayServer {
 
   Future<void> start() async {
     if (_http != null) return;
-    HttpServer server;
+    final cert = tlsCertPath?.trim() ?? '';
+    final tlsKey = tlsKeyPath?.trim() ?? '';
+    if (cert.isNotEmpty != tlsKey.isNotEmpty) {
+      throw ArgumentError('TLS 证书与私钥必须同时配置');
+    }
+    final tls = cert.isNotEmpty;
+    SecurityContext? context;
+    if (tls) {
+      context = SecurityContext()
+        ..useCertificateChain(cert)
+        ..usePrivateKey(tlsKey);
+    }
     final addr = bindAddress;
+    final scheme = tls ? 'https' : 'http';
+    HttpServer server;
     if (addr != null && addr.isNotEmpty) {
-      server = await HttpServer.bind(InternetAddress(addr), port);
+      final address = InternetAddress(addr);
+      server = tls
+          ? await HttpServer.bindSecure(address, port, context!)
+          : await HttpServer.bind(address, port);
     } else {
       // 双栈监听：IPv4 与 IPv6 公网均可直连中继（系统不支持 IPv6 时退回 IPv4）
       try {
-        server = await HttpServer.bind(InternetAddress.anyIPv6, port, v6Only: false);
+        server = tls
+            ? await HttpServer.bindSecure(InternetAddress.anyIPv6, port, context!,
+                v6Only: false)
+            : await HttpServer.bind(InternetAddress.anyIPv6, port, v6Only: false);
       } catch (_) {
-        server = await HttpServer.bind(InternetAddress.anyIPv4, port);
+        server = tls
+            ? await HttpServer.bindSecure(InternetAddress.anyIPv4, port, context!)
+            : await HttpServer.bind(InternetAddress.anyIPv4, port);
       }
     }
     _http = server;
     server.listen(_handleRequest, onError: (Object e) {
       log?.call('HTTP 监听错误: $e');
     });
-    log?.call('ET Relay 已启动: http://${addr ?? '0.0.0.0'}:${server.port} （双栈 IPv4/IPv6）');
+    log?.call(
+      'ET Relay 已启动: $scheme://${addr ?? '0.0.0.0'}:${server.port} '
+      '（双栈 IPv4/IPv6${tls ? '，TLS 已启用' : ''}）',
+    );
   }
 
   Future<void> stop() async {
@@ -143,6 +177,7 @@ class RelayServer {
         'name': 'ET Relay',
         'version': AppInfo.version,
         'protocol': 1,
+        'tls': isTls,
         'stunPort': 3478,
         'turnPort': 3478,
         'devices': _hosts.length,
@@ -265,6 +300,8 @@ class RelayServer {
       final client = _clients.remove(cid);
       if (client != null) {
         host.clientCids.remove(cid);
+        client.cid = null;
+        client.hostId = null;
         _sendJson(client.ws, {'relay': 'host_closed'});
         client.close();
       }

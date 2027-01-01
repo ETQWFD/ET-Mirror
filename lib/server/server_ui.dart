@@ -135,6 +135,9 @@ class _ServerPageState extends ConsumerState<ServerPage> {
       final prompt = next.prompt;
       if (prompt != null && !identical(prev?.prompt, prompt)) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _showPairDialog(prompt));
+        // 配对请求来自 WebSocket 异步回调：主动请求一帧，避免窗口空闲时
+        // 后帧回调迟迟不执行、局域网确认框延迟弹出的问题。
+        WidgetsBinding.instance.scheduleFrame();
       }
       final notice = next.notice;
       if (notice != null && notice.isNotEmpty && notice != prev?.notice) {
@@ -144,6 +147,7 @@ class _ServerPageState extends ConsumerState<ServerPage> {
               .showSnackBar(SnackBar(content: Text(notice)));
           ref.read(serverControllerProvider.notifier).clearNotice();
         });
+        WidgetsBinding.instance.scheduleFrame();
       }
     });
 

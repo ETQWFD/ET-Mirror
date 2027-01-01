@@ -69,6 +69,78 @@ void main() {
       expect(conn.pairVia, Ops.pairViaLan);
     });
 
+    test('配对消息携带 cid 与 quality 时写入连接上下文', () async {
+      final conn = _virtualConn();
+      await dispatchSignalingRaw(
+        conn,
+        jsonEncode({
+          'op': Ops.pair,
+          'code': '4821',
+          'device': 'PC 客户端',
+          'cid': '550e8400-e29b-41d4-a716-446655440000',
+          'quality': '480P',
+        }),
+        onPair: (c, code, device) async {},
+      );
+      expect(conn.clientId, '550e8400-e29b-41d4-a716-446655440000');
+      expect(conn.requestedQuality, '480p');
+    });
+
+    test('无效 cid / quality 会被清空，不写入脏数据', () async {
+      final conn = _virtualConn();
+      await dispatchSignalingRaw(
+        conn,
+        jsonEncode({
+          'op': Ops.pair,
+          'code': '4821',
+          'cid': 'bad id!',
+          'quality': '4k<script>',
+        }),
+        onPair: (c, code, device) async {},
+      );
+      expect(conn.clientId, isEmpty);
+      expect(conn.requestedQuality, isEmpty);
+    });
+
+    test('已配对过的受信任设备再次用配对码连接无需人工确认', () {
+      const cid = '550e8400-e29b-41d4-a716-446655440000';
+      expect(
+        shouldAutoApprovePair(
+          fromQr: false,
+          clientId: cid,
+          trustedClientIds: {cid},
+        ),
+        isTrue,
+      );
+      expect(
+        shouldAutoApprovePair(
+          fromQr: false,
+          clientId: cid,
+          trustedClientIds: const <String>{},
+        ),
+        isFalse,
+      );
+      expect(
+        shouldAutoApprovePair(
+          fromQr: false,
+          clientId: '',
+          trustedClientIds: {'', cid},
+        ),
+        isFalse,
+      );
+      expect(
+        shouldAutoApprovePair(
+          fromQr: true,
+          clientId: '',
+          trustedClientIds: const <String>{},
+        ),
+        isTrue,
+      );
+      expect(normalizeClientId('  $cid  '), cid);
+      expect(normalizeClientId('short'), isEmpty);
+      expect(normalizeClientId('bad id with space'), isEmpty);
+    });
+
     test('扫码来源在协议层使用 qr 常量', () {
       expect(Ops.pairViaQr, 'qr');
       expect(Ops.pairViaLan, 'lan');

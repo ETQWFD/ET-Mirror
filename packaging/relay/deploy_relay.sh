@@ -10,7 +10,9 @@
 # 用法：
 #   sudo bash deploy_relay.sh [--key <至少8位的随机密钥>] [--host <公网IP或域名>]
 #                             [--port 45680] [--turn-port 3478] [--public-ip <NAT公网IP>]
+#                             [--tls-cert fullchain.pem --tls-key privkey.pem]
 # 不传 --key 时会自动生成一个 32 位随机 Key 并打印出来。
+# 传入域名证书后中继直接以 HTTPS/WSS 对外服务（无需再配置 Nginx 反向代理）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +21,8 @@ PUBLIC_HOST=""
 RELAY_PORT="${ET_RELAY_PORT:-45680}"
 TURN_PORT="${ET_RELAY_TURN_PORT:-3478}"
 PUBLIC_IP=""
+TLS_CERT=""
+TLS_KEY=""
 MIN_PORT=49160
 MAX_PORT=49200
 
@@ -32,6 +36,8 @@ ET Relay 一键部署（Debian/Ubuntu，root）
   --port <端口>        中继 HTTP/WebSocket 端口，默认 45680
   --turn-port <端口>   STUN/TURN 端口，默认 3478
   --public-ip <IP>     服务器位于 NAT 后时，coturn 对外宣告的公网 IP（写入 external-ip）
+  --tls-cert <文件>    PEM 证书链（如 fullchain.pem），启用后中继直接提供 HTTPS/WSS
+  --tls-key <文件>     证书私钥（privkey.pem），必须与 --tls-cert 同时提供
   -h, --help           显示帮助
 EOF
 }
@@ -48,6 +54,10 @@ while [[ $# -gt 0 ]]; do
     --turn-port=*) TURN_PORT="${1#*=}"; shift ;;
     --public-ip) PUBLIC_IP="${2:-}"; shift 2 ;;
     --public-ip=*) PUBLIC_IP="${1#*=}"; shift ;;
+    --tls-cert) TLS_CERT="${2:-}"; shift 2 ;;
+    --tls-cert=*) TLS_CERT="${1#*=}"; shift ;;
+    --tls-key) TLS_KEY="${2:-}"; shift 2 ;;
+    --tls-key=*) TLS_KEY="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1" >&2; usage; exit 2 ;;
   esac
@@ -94,6 +104,17 @@ if [[ ! "$KEY" =~ ^[[:graph:]]+$ ]]; then
   exit 1
 fi
 
+if [[ -n "$TLS_CERT" || -n "$TLS_KEY" ]]; then
+  if [[ -z "$TLS_CERT" || -z "$TLS_KEY" ]]; then
+    echo "启用 TLS 时必须同时传入 --tls-cert 与 --tls-key" >&2
+    exit 1
+  fi
+  if [[ ! -r "$TLS_CERT" || ! -r "$TLS_KEY" ]]; then
+    echo "证书或私钥文件不存在/不可读：$TLS_CERT / $TLS_KEY" >&2
+    exit 1
+  fi
+fi
+
 # 定位中继服务器二进制（与本脚本同目录，或系统已安装）
 BIN_SRC="${ET_RELAY_BIN:-}"
 if [[ -z "$BIN_SRC" ]]; then
@@ -130,11 +151,27 @@ fi
 
 echo "==> 写入 /etc/et-relay/relay.env（权限 600）"
 install -d -m 700 /etc/et-relay
+TLS_ENABLED=0
+if [[ -n "$TLS_CERT" ]]; then
+  TLS_ENABLED=1
+  echo "==> 安装 TLS 证书到 /etc/et-relay/tls"
+  install -d -m 700 /etc/et-relay/tls
+  install -m 644 "$TLS_CERT" /etc/et-relay/tls/relay.crt.new
+  mv -f /etc/et-relay/tls/relay.crt.new /etc/et-relay/tls/relay.crt
+  install -m 600 "$TLS_KEY" /etc/et-relay/tls/relay.key.new
+  mv -f /etc/et-relay/tls/relay.key.new /etc/et-relay/tls/relay.key
+fi
 umask 077
 cat > /etc/et-relay/relay.env <<EOF
 ET_RELAY_KEY=$KEY
 ET_RELAY_PORT=$RELAY_PORT
 EOF
+if [[ "$TLS_ENABLED" == "1" ]]; then
+  cat >> /etc/et-relay/relay.env <<EOF
+ET_RELAY_TLS_CERT=/etc/et-relay/tls/relay.crt
+ET_RELAY_TLS_KEY=/etc/et-relay/tls/relay.key
+EOF
+fi
 umask 022
 
 echo "==> 写入 /etc/systemd/system/et-relay.service"
@@ -241,7 +278,11 @@ fi
 
 # 等待就绪并做自检
 sleep 1
-HEALTH="$(curl -fsS --max-time 3 "http://127.0.0.1:$RELAY_PORT/health" 2>/dev/null || true)"
+if [[ "$TLS_ENABLED" == "1" ]]; then
+  HEALTH="$(curl -k -fsS --max-time 3 "https://127.0.0.1:$RELAY_PORT/health" 2>/dev/null || true)"
+else
+  HEALTH="$(curl -fsS --max-time 3 "http://127.0.0.1:$RELAY_PORT/health" 2>/dev/null || true)"
+fi
 if [[ "$HEALTH" != *'"ok":true'* ]]; then
   echo "警告：ET Relay 健康检查未通过，请运行 journalctl -u et-relay -n 50 --no-pager 查看日志。" >&2
 else
@@ -256,6 +297,18 @@ if [[ -z "$PUBLIC_HOST" ]]; then
   if [[ -z "$PUBLIC_HOST" ]]; then PUBLIC_HOST="<服务器公网IP或域名>"; fi
 fi
 
+if [[ "$TLS_ENABLED" == "1" ]]; then
+  API_SCHEME="https"
+  WS_SCHEME="wss"
+  RELAY_VALUE="wss://$PUBLIC_HOST:$RELAY_PORT/ws"
+  API_VALUE="https://$PUBLIC_HOST:$RELAY_PORT"
+else
+  API_SCHEME="http"
+  WS_SCHEME="ws"
+  RELAY_VALUE="$PUBLIC_HOST:$RELAY_PORT"
+  API_VALUE="http://$PUBLIC_HOST:$RELAY_PORT"
+fi
+
 cat <<EOF
 
 ============================================================
@@ -264,8 +317,8 @@ cat <<EOF
 服务端 / 客户端 App 里打开：设置 → 连接中继器 → 填写：
 
   ID 服务器：   $PUBLIC_HOST:$RELAY_PORT
-  中继服务器：  $PUBLIC_HOST:$RELAY_PORT
-  API 服务器：  http://$PUBLIC_HOST:$RELAY_PORT
+  中继服务器：  $RELAY_VALUE
+  API 服务器：  $API_VALUE
   Key：         $KEY
 
   启用 UDP 打洞：开（STUN 使用 $PUBLIC_HOST:$TURN_PORT）
@@ -280,8 +333,10 @@ cat <<EOF
 
 提示：
   * 服务端和客户端必须填写完全相同的 ID 服务器、中继服务器、API 服务器与 Key。
-  * 使用域名并配置 HTTPS/WSS 反向代理时，把 API 服务器写成 https://你的域名，
-    中继服务器写成 wss://你的域名/ws（反向代理需开启 WebSocket Upgrade）。
+  * 已启用直连 TLS：$API_SCHEME://$PUBLIC_HOST:$RELAY_PORT（证书域名必须与 $PUBLIC_HOST 一致；
+    续期证书后重新运行本脚本并传入新的 --tls-cert / --tls-key 即可）。
+  * 未启用 TLS 时，也可以在前面架设 Nginx/Caddy 反向代理，把 API 服务器写成
+    https://你的域名，中继服务器写成 wss://你的域名/ws。
   * 不配置中继器时，App 默认只支持局域网直连。
   * 查看状态：systemctl status et-relay coturn
 EOF

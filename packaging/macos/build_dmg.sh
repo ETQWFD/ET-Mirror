@@ -12,7 +12,7 @@ case "$ROLE" in
   *) echo "usage: $0 server|client" >&2; exit 1 ;;
 esac
 
-VERSION="1.2.1"
+VERSION="1.2.2"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 

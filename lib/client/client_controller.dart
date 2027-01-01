@@ -5,11 +5,13 @@ import 'dart:io' show HttpClient, Platform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import '../core/discovery.dart';
 import '../core/local_info.dart';
 import '../core/protocol.dart';
 import '../core/relay_config.dart';
+import '../core/video_quality.dart';
 import 'mirror_client.dart';
 
 const Object _unset = Object();
@@ -24,6 +26,7 @@ class ClientState {
     this.remoteServers = const <ServerInfo>[],
     this.relayConfig = RelayConfig.empty,
     this.relayError,
+    this.quality = VideoQualityPreset.auto,
   });
 
   /// 当前局域网内发现到的服务端列表。
@@ -50,6 +53,9 @@ class ClientState {
   /// 轮询中继设备目录失败时的提示。
   final String? relayError;
 
+  /// 当前观看画质档位。
+  final VideoQualityPreset quality;
+
   bool get streaming => phase == ClientPhase.streaming;
   bool get busy =>
       phase == ClientPhase.connecting ||
@@ -65,6 +71,7 @@ class ClientState {
     List<ServerInfo>? remoteServers,
     RelayConfig? relayConfig,
     Object? relayError = _unset,
+    VideoQualityPreset? quality,
   }) {
     return ClientState(
       servers: servers ?? this.servers,
@@ -79,6 +86,7 @@ class ClientState {
       relayError: identical(relayError, _unset)
           ? this.relayError
           : relayError as String?,
+      quality: quality ?? this.quality,
     );
   }
 }
@@ -93,6 +101,7 @@ class ClientController extends Notifier<ClientState> {
   Timer? _remoteTimer;
   SharedPreferences? _prefs;
   RelayConfig _relayConfig = RelayConfig.empty;
+  String _clientId = '';
   bool _pollingRemote = false;
   bool _booted = false;
   bool _scanPaused = false;
@@ -125,7 +134,19 @@ class ClientController extends Notifier<ClientState> {
       _prefs = null;
     }
     _relayConfig = RelayConfig.load(_prefs);
-    state = state.copyWith(relayConfig: _relayConfig);
+    var cid = normalizeClientId(_prefs?.getString('client_device_id'));
+    if (cid.isEmpty) {
+      cid = const Uuid().v4();
+      unawaited(
+        _prefs?.setString('client_device_id', cid).then((_) {}, onError: (_) {}),
+      );
+    }
+    _clientId = cid;
+    final savedQuality = _prefs?.getString(_qualityPrefsKey);
+    state = state.copyWith(
+      relayConfig: _relayConfig,
+      quality: VideoQualityPreset.fromId(savedQuality),
+    );
     if (_relayConfig.isConfigured) {
       _startRemotePolling();
     }
@@ -325,6 +346,18 @@ class ClientController extends Notifier<ClientState> {
     if (_relayConfig.isConfigured) unawaited(_pollRemoteDevices());
   }
 
+  static const String _qualityPrefsKey = 'client_video_quality_v1';
+
+  /// 切换当前观看画质：立即生效（播放中）并持久化为下次默认档位。
+  Future<void> setQuality(VideoQualityPreset preset) async {
+    if (state.quality.id == preset.id) return;
+    state = state.copyWith(quality: preset);
+    _client.setQuality(preset.id);
+    try {
+      await _prefs?.setString(_qualityPrefsKey, preset.id);
+    } catch (_) {}
+  }
+
   /// 连接指定房间并配对。
   Future<void> connect(
     ServerInfo info,
@@ -333,13 +366,17 @@ class ClientController extends Notifier<ClientState> {
   }) async {
     final fallback = Platform.isAndroid ? '安卓客户端' : 'ET 客户端';
     final device = LocalInfo.deviceName(fallback: fallback);
+    if (_clientId.isEmpty) _clientId = const Uuid().v4();
     state = state.copyWith(roomName: info.name, error: null, stats: null);
+    // 让即将建立的会话从握手完成起就使用当前选择的画质档位。
+    _client.setQuality(state.quality.id);
     await _client.connect(
       info,
       code,
       deviceName: device,
       relayConfig: _relayConfig,
       viaQr: viaQr,
+      clientId: _clientId,
     );
   }
 

@@ -1,4 +1,8 @@
+import 'dart:io' show Platform;
+import 'dart:ui' as ui;
+
 import 'package:flutter_webrtc/flutter_webrtc.dart' show SourceType;
+import 'package:screen_retriever/screen_retriever.dart';
 
 /// 桌面端（Windows / Linux）屏幕捕获的约束构造与桌面源选择。
 ///
@@ -52,3 +56,37 @@ Map<String, dynamic> buildDesktopCaptureVideoConstraints(String? sourceId) {
 const List<SourceType> desktopScreenSourceTypes = <SourceType>[
   SourceType.Screen,
 ];
+
+
+/// 查询本次屏幕捕获的源画面物理分辨率（宽, 高）。
+///
+/// 仅靠 WebRTC 的 outbound-rtp 统计在连接初期会读到编码器带宽爬坡阶段的
+/// 降采样尺寸（例如 1280×800 的屏幕前期只报 640×400），据此算出的画质档位
+/// 降采样倍数会偏小，导致选择 480P 后实际仍以原分辨率发送。这里直接读取
+/// 主显示器物理尺寸（Windows 为逻辑尺寸 × DPI 缩放，Linux 为 X11 像素），
+/// Android 读取当前 FlutterView 的物理像素尺寸；读取失败返回 null，由调用方
+/// 回退到 outbound-rtp 探测。
+Future<({int width, int height})?> resolveCaptureSourceSize() async {
+  try {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      final display = await screenRetriever.getPrimaryDisplay();
+      final scale = (display.scaleFactor ?? 1).toDouble();
+      final factor = (Platform.isWindows || Platform.isMacOS) ? scale : 1.0;
+      final w = (display.size.width * factor).round();
+      final h = (display.size.height * factor).round();
+      if (w > 0 && h > 0) return (width: w, height: h);
+    }
+  } catch (_) {
+    // 插件不可用或当前无显示器（如无头测试环境）时回退到统计探测
+  }
+  try {
+    final views = ui.PlatformDispatcher.instance.views;
+    if (views.isNotEmpty) {
+      final size = views.first.physicalSize;
+      final w = size.width.round();
+      final h = size.height.round();
+      if (w > 0 && h > 0) return (width: w, height: h);
+    }
+  } catch (_) {}
+  return null;
+}

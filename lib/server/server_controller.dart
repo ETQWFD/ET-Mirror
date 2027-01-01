@@ -195,8 +195,17 @@ class ServerController extends Notifier<ServerState> {
     }
     _relayDeviceId = relayId;
     final relayConfig = RelayConfig.load(prefs);
+    final trustedClients = prefs?.getStringList(trustedClientsPrefsKey) ?? const <String>[];
 
     final server = MirrorServer(id: id, roomName: roomName);
+    server.setTrustedClients(trustedClients);
+    server.onTrustedClientsChanged = (ids) {
+      unawaited(
+        prefs
+            ?.setStringList(trustedClientsPrefsKey, ids.toList())
+            .then((_) {}, onError: (_) {}),
+      );
+    };
     _server = server;
     server.onChanged = _sync;
     server.onConfirmPair = _confirmPair;

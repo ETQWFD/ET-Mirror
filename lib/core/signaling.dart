@@ -33,8 +33,14 @@ class SignalingConnection {
   /// 客户端自报的设备名，在 pair 消息中携带。
   String device = '';
 
-  /// 配对来源：`qr` 表示扫码（自动放行），`lan` 表示局域网搜索（需配对码 + 用户确认）。
+  /// 配对来源：`qr` 表示扫码（自动放行），`lan` 表示局域网搜索（首次需用户确认）。
   String pairVia = Ops.pairViaLan;
+
+  /// 客户端持久化设备标识：用于记住已配对过的受信任设备，下次免确认直连。
+  String clientId = '';
+
+  /// 客户端在配对请求中携带的期望画质，服务端首次建连即按此档位编码。
+  String requestedQuality = '';
 
   /// 是否已经通过配对确认。
   bool paired = false;
@@ -81,6 +87,7 @@ Future<void> dispatchSignalingRaw(
   PairHandler? onPair,
   SdpHandler? onAnswer,
   IceHandler? onIce,
+  QualityHandler? onQuality,
 }) async {
   if (raw is! String) return;
   final Map<String, dynamic> m;
@@ -99,6 +106,10 @@ Future<void> dispatchSignalingRaw(
       conn.pairVia = '${m['via'] ?? ''}'.toLowerCase() == Ops.pairViaQr
           ? Ops.pairViaQr
           : Ops.pairViaLan;
+      conn.clientId = normalizeClientId(m['cid'] ?? m['clientId']);
+      final q = '${m['quality'] ?? ''}'.trim().toLowerCase();
+      conn.requestedQuality =
+          (q.length <= 16 && RegExp(r'^[a-z0-9]+$').hasMatch(q)) ? q : '';
       await onPair?.call(conn, code, conn.device);
       break;
     case Ops.answer:
@@ -111,6 +122,12 @@ Future<void> dispatchSignalingRaw(
       final ice = IcePayload.fromJson(m);
       if (ice != null) {
         await onIce?.call(conn, ice);
+      }
+      break;
+    case Ops.quality:
+      final quality = '${m['quality'] ?? m['mode'] ?? ''}'.trim();
+      if (quality.isNotEmpty) {
+        await onQuality?.call(conn, quality);
       }
       break;
     default:
@@ -132,6 +149,10 @@ typedef IceHandler = Future<void> Function(
   SignalingConnection conn,
   IcePayload ice,
 );
+typedef QualityHandler = Future<void> Function(
+  SignalingConnection conn,
+  String quality,
+);
 typedef DisconnectHandler = Future<void> Function(SignalingConnection conn);
 
 /// WebSocket 信令服务端（端口 45679，JSON 文本帧）。
@@ -145,6 +166,7 @@ class SignalingServer {
   PairHandler? onPair;
   SdpHandler? onAnswer;
   IceHandler? onIce;
+  QualityHandler? onQuality;
   DisconnectHandler? onDisconnected;
 
   int get port => EtPorts.signaling;
@@ -193,6 +215,7 @@ class SignalingServer {
       onPair: onPair,
       onAnswer: onAnswer,
       onIce: onIce,
+      onQuality: onQuality,
     );
   }
 

@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/protocol.dart';
 import '../core/relay_config.dart';
+import '../core/video_quality.dart';
 import '../core/webrtc_tuning.dart';
 
 enum ClientPhase { idle, connecting, pairing, negotiating, streaming, failed }
@@ -43,6 +45,9 @@ class MirrorClient {
 
   ClientPhase phase = ClientPhase.idle;
   String? errorMessage;
+
+  /// 当前观看端希望使用的画质 ID；连接/切换期间保持，重连后自动重新下发。
+  String _qualityId = VideoQualityPreset.auto.id;
 
   /// 状态变化回调：phase 与错误文案。
   void Function(ClientPhase phase, String? message)? onStateChanged;
@@ -139,6 +144,7 @@ class MirrorClient {
     String deviceName = 'ET 客户端',
     RelayConfig relayConfig = RelayConfig.empty,
     bool viaQr = false,
+    String clientId = '',
   }) async {
     await disconnect(silent: true);
     final session = ++_session;
@@ -172,6 +178,9 @@ class MirrorClient {
           'code': code,
           'device': deviceName,
           'via': viaQr ? Ops.pairViaQr : Ops.pairViaLan,
+          if (clientId.isNotEmpty) 'cid': clientId,
+          // 首次建连即按当前画质档位编码，避免连上后再重建连接造成卡顿。
+          'quality': _qualityId,
         }),
       );
       ws.listen(
@@ -266,6 +275,12 @@ class MirrorClient {
           _pendingIce.add(ice);
         }
         break;
+      case Ops.qualityOk:
+        debugPrint(
+          'ET Mirror 客户端: 画质 ${m['quality']} '
+          'applied=${m['applied']} scale=${m['scale']}',
+        );
+        break;
       default:
         break;
     }
@@ -319,7 +334,7 @@ class MirrorClient {
 
     // 收到远端视频轨道后交给渲染器（确保渲染器已初始化）
     pc.onTrack = (event) async {
-      if (session != _session) return;
+      if (session != _session || !identical(_pc, pc)) return;
       if (event.streams.isEmpty) return;
       if (prepareFuture == null) {
         try {
@@ -328,13 +343,14 @@ class MirrorClient {
           return;
         }
       }
-      if (session != _session) return;
+      if (session != _session || !identical(_pc, pc)) return;
       try {
         renderer.srcObject = event.streams.first;
       } catch (_) {}
     };
     pc.onIceCandidate = (candidate) {
-      if (session != _session) return;
+      // 切换画质会重建 PeerConnection，忽略旧连接迟到的候选。
+      if (session != _session || !identical(_pc, pc)) return;
       final c = candidate.candidate;
       if (c == null || c.isEmpty) return;
       if (!allowIceCandidate(c, _activeRelayConfig)) return;
@@ -348,9 +364,11 @@ class MirrorClient {
       );
     };
     pc.onConnectionState = (state) {
-      if (session != _session) return;
+      if (session != _session || !identical(_pc, pc)) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _setPhase(ClientPhase.streaming, null);
+        // 连接建立后立刻下发当前画质档位；服务端按会话独立确认档位。
+        _sendQuality();
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
         _fail('连接已中断', hard: true);
@@ -359,6 +377,23 @@ class MirrorClient {
   }
 
   Future<void> _onOffer(int session, String sdp) async {
+    if (session != _session) return;
+    // 服务端切换画质时会复用同一信令连接发来新的 offer（重建收发连接）。
+    // 这里需要先关闭旧 PeerConnection，再创建一个全新的连接回答新 offer；
+    // 旧连接的关闭不会触发“连接已中断”，因为回调都校验了 _pc 身份。
+    final old = _pc;
+    if (old != null) {
+      _pc = null;
+      _remoteReady = false;
+      _pendingIce.clear();
+      try {
+        renderer.srcObject = null;
+      } catch (_) {}
+      try {
+        await old.close();
+      } catch (_) {}
+      if (session != _session) return;
+    }
     if (_pc == null) await _createPeer(session);
     final pc = _pc;
     if (pc == null || session != _session) return;
@@ -439,6 +474,23 @@ class MirrorClient {
       try {
         renderer.srcObject = null;
       } catch (_) {}
+    }
+  }
+
+  /// 切换画质：保存档位并在已建立 PeerConnection 时立刻通知服务端。
+  void setQuality(String id) {
+    final preset = VideoQualityPreset.fromId(id);
+    _qualityId = preset.id;
+    _sendQuality();
+  }
+
+  void _sendQuality() {
+    final ws = _ws;
+    if (ws == null || _pc == null) return;
+    try {
+      ws.add(jsonEncode({'op': Ops.quality, 'quality': _qualityId}));
+    } catch (_) {
+      // 连接已断时由 onDone 统一处理
     }
   }
 

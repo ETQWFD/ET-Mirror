@@ -9,6 +9,7 @@ import '../core/protocol.dart';
 import '../core/relay_config.dart';
 import '../core/relay_host.dart';
 import '../core/signaling.dart';
+import '../core/video_quality.dart';
 import '../core/webrtc_tuning.dart';
 import 'desktop_capture.dart';
 
@@ -26,6 +27,21 @@ class PeerSession {
   final List<IcePayload> pendingIce = [];
   bool remoteReady = false;
   bool connected = false;
+
+  /// 观看端希望使用的画质档位（每个客户端独立）。
+  VideoQualityPreset desiredQuality = VideoQualityPreset.auto;
+
+  /// 当前 PeerConnection 实际创建时使用的档位与降采样倍数。
+  String? builtQualityId;
+  double builtScale = 1.0;
+
+  /// 每次重建 PeerConnection 后等待其连通的信号，用于串行化多次画质切换。
+  Completer<void>? connectWait;
+  bool rebuildRunning = false;
+
+  /// 是否已经开始探测源画面分辨率。
+  bool probingResolution = false;
+  bool resolutionProbed = false;
 
   String get device => conn.device;
 }
@@ -63,10 +79,18 @@ class MirrorServer {
   Future<MediaStream?>? _captureInFlight;
   int _captureEpoch = 0;
   final Map<String, PeerSession> _peers = {};
+  final Map<String, VideoQualityPreset> _pendingQuality = {};
+  /// 已成功配对过的受信任客户端 ID：下次再输入正确配对码可免确认直连。
+  final Set<String> _trustedClients = <String>{};
+  int? _captureWidth;
+  int? _captureHeight;
 
   /// 外部注入：收到配对请求时弹确认框，返回 true 才放行。
   Future<bool> Function(String device, String code, String remoteIp)?
   onConfirmPair;
+
+  /// 受信任客户端集合变化时回调（用于持久化到本地设置）。
+  void Function(Set<String> trusted)? onTrustedClientsChanged;
 
   /// 状态变化通知。
   void Function()? onChanged;
@@ -90,6 +114,23 @@ class MirrorServer {
   String? get relayError => _relayHost?.error;
 
   void _notify() => onChanged?.call();
+
+  /// 从本地设置恢复受信任客户端列表。
+  void setTrustedClients(Iterable<String> ids) {
+    _trustedClients
+      ..clear()
+      ..addAll(ids.map(normalizeClientId).where((e) => e.isNotEmpty));
+  }
+
+  List<String> get trustedClients => _trustedClients.toList()..sort();
+
+  bool _rememberTrustedClient(String clientId) {
+    final cid = normalizeClientId(clientId);
+    if (cid.isEmpty) return false;
+    final added = _trustedClients.add(cid);
+    if (added) onTrustedClientsChanged?.call(Set<String>.unmodifiable(_trustedClients));
+    return added;
+  }
 
   /// 应用中继配置：未配置时断开中继（仅局域网）；配置后注册到中继服务器。
   Future<void> configureRelay({
@@ -119,6 +160,7 @@ class MirrorServer {
       onPair: _handlePair,
       onAnswer: _handleAnswer,
       onIce: _handleIce,
+      onQuality: _handleQuality,
     );
   }
 
@@ -131,6 +173,7 @@ class MirrorServer {
       ..onPair = _handlePair
       ..onAnswer = _handleAnswer
       ..onIce = _handleIce
+      ..onQuality = _handleQuality
       ..onDisconnected = _handleDisconnected;
     try {
       await signaling.start(wsPort);
@@ -189,10 +232,18 @@ class MirrorServer {
       conn.sendOp(Ops.pairDenied, {'reason': 'code_mismatch'});
       return;
     }
-    // 扫码配对：二维码本身已携带配对码，客户端扫码后自动配对，无需服务端再次确认；
-    // 局域网搜索到的设备仍必须输入配对码并由服务端用户点击“确认”才放行。
+    // 配对放行规则：
+    // 1. 扫码配对：二维码本身已携带配对码，客户端扫码后自动配对，无需服务端确认；
+    // 2. 已配对过的受信任设备（同一 cid）：下次输入正确配对码直接放行，不再弹框；
+    // 3. 首次局域网连接的陌生设备：输入正确配对码后仍需服务端用户点击“确认”。
     final fromQr = conn.pairVia == Ops.pairViaQr;
-    if (!fromQr) {
+    final cid = normalizeClientId(conn.clientId);
+    final wasTrusted = cid.isNotEmpty && _trustedClients.contains(cid);
+    if (!shouldAutoApprovePair(
+      fromQr: fromQr,
+      clientId: cid,
+      trustedClientIds: _trustedClients,
+    )) {
       final approved =
           await (onConfirmPair?.call(device, code, conn.remoteIp) ??
               Future.value(false));
@@ -202,56 +253,62 @@ class MirrorServer {
         return;
       }
     }
-    conn.sendOp(Ops.pairOk, {if (fromQr) 'via': Ops.pairViaQr});
+    // 配对成功即记住该客户端，后续同一设备再次连接只需配对码正确即可直连。
+    _rememberTrustedClient(cid);
+    conn.sendOp(Ops.pairOk, {
+      if (fromQr) 'via': Ops.pairViaQr,
+      if (wasTrusted) 'trusted': true,
+    });
     await _startSession(conn);
   }
 
   Future<void> _startSession(SignalingConnection conn) async {
     final session = PeerSession(conn: conn, relayConfig: relayConfig);
+    // 优先采用配对请求里携带的期望画质，首次建连就直接按该档位编码，
+    // 不再先按“自动”建立连接后再重建一次（减少一次协商，连接更快、不卡顿）。
+    if (conn.requestedQuality.isNotEmpty) {
+      session.desiredQuality = VideoQualityPreset.fromId(conn.requestedQuality);
+    }
+    final pendingQuality = _pendingQuality.remove(conn.id);
+    if (pendingQuality != null) session.desiredQuality = pendingQuality;
     _peers[conn.id] = session;
     try {
-      // 自动监控已启动时直接复用现有流；若启动时未授权，这里会再次尝试。
-      final stream = await _ensureScreenStream();
-      if (stream == null) {
+      final ok = await _buildPeerForQuality(
+        session,
+        session.desiredQuality,
+        waitForConnected: false,
+      );
+      if (!ok && !conn.closed) {
         _peers.remove(conn.id);
         conn.sendOp(Ops.pairDenied, {'reason': 'capture_failed'});
         _notify();
-        return;
       }
-      // 未配置中继时 iceServers 为空（仅局域网 host candidate，零公网探测延迟）；
-      // 配置后按 STUN/TURN、IPv6 与 P2P/强制中继开关下发 ICE 策略。
-      final pc = await createPeerConnection(
-        session.relayConfig.iceConfiguration(),
-      );
-      session.pc = pc;
-      _bindPeerEvents(session, pc);
-      await _attachStream(pc, stream);
-      final offer = await pc.createOffer({
-        'offerToReceiveAudio': false,
-        'offerToReceiveVideo': false,
-      });
-      await pc.setLocalDescription(offer);
-      conn.sendOp(Ops.offer, {'sdp': offer.sdp});
-      // 发送端编码参数放在 offer 发出后异步应用，不再阻塞首轮协商
-      unawaited(_applySenderTuning(pc));
-      _notify();
     } catch (e) {
-      lastError = '启动推流失败：$e';
+      debugPrint('ET Mirror: 启动推流失败: $e');
       _peers.remove(conn.id);
       try {
         await session.pc?.close();
       } catch (_) {}
+      session.pc = null;
       conn.sendOp(Ops.pairDenied, {'reason': 'capture_failed'});
       _notify();
     }
   }
 
-  /// 把屏幕轨道加到 PeerConnection，并显式配置发送端编码参数：
-  /// - 帧率上限 30fps、码率上限 2Mbps、最低 128kbps：局域网投屏足够清晰，
-  ///   同时避免 6Mbps 峰值把 Wi-Fi/手机热点上行缓冲塞满造成越传越慢；
-  /// - 降级策略 maintain-framerate：网络抖动时优先保持帧率（实时性），
-  ///   必要时降低分辨率而不是把画面卡住。
-  Future<void> _attachStream(RTCPeerConnection pc, MediaStream stream) async {
+  /// 把屏幕轨道加到 PeerConnection，并按画质档位设置初始编码参数。
+  ///
+  /// 说明：桌面端 flutter_webrtc 1.8 的 RTCRtpSender.setParameters 在部分
+  /// 平台会直接返回 false（连原生参数原样回写都失败），无法动态修改
+  /// scaleResolutionDownBy/maxBitrate。因此画质切换改为按目标档位用
+  /// addTransceiver 的 sendEncodings 重建 PeerConnection 并重新协商，
+  /// 该路径在 Windows / Linux / Android 均稳定生效。屏幕捕获流会被复用，
+  /// 不会弹出新的录屏授权，也不会中断其他观看端。
+  Future<void> _attachStream(
+    RTCPeerConnection pc,
+    MediaStream stream,
+    VideoQualityPreset quality,
+  ) async {
+    final scale = quality.scaleForHeight(_captureHeight);
     var added = false;
     final videos = stream.getVideoTracks();
     if (videos.isNotEmpty) {
@@ -263,9 +320,10 @@ class MirrorServer {
             streams: <MediaStream>[stream],
             sendEncodings: <RTCRtpEncoding>[
               RTCRtpEncoding(
-                maxFramerate: 30,
-                maxBitrate: _maxVideoBitrate,
-                minBitrate: _minVideoBitrate,
+                maxFramerate: quality.maxFps,
+                maxBitrate: quality.maxBitrate,
+                minBitrate: quality.minBitrate,
+                scaleResolutionDownBy: scale,
                 priority: RTCPriorityType.high,
                 networkPriority: RTCPriorityType.high,
               ),
@@ -273,7 +331,8 @@ class MirrorServer {
           ),
         );
         added = true;
-      } catch (_) {
+      } catch (e) {
+        debugPrint('ET Mirror: addTransceiver(sendEncodings) 失败: $e');
         added = false;
       }
     }
@@ -284,27 +343,191 @@ class MirrorServer {
     }
   }
 
-  static const int _maxVideoBitrate = 2 * 1024 * 1024;
-  static const int _minVideoBitrate = 128 * 1024;
+  /// 按目标画质档位（重新）建立 PeerConnection 并发出新的 offer。
+  ///
+  /// [waitForConnected] 为 true 时等待新建连接连通（或超时），用于在连续
+  /// 切换画质时串行化重建，避免同一客户端同时收到多个 offer。
+  Future<bool> _buildPeerForQuality(
+    PeerSession session,
+    VideoQualityPreset quality, {
+    required bool waitForConnected,
+  }) async {
+    // 自动监控已启动时直接复用现有流；若启动时未授权，这里会再次尝试。
+    final stream = await _ensureScreenStream();
+    if (stream == null) return false;
+    if (session.conn.closed || !_peers.containsKey(session.conn.id)) return false;
 
-  /// 在 offer 发出后补设降级策略与编码参数（不阻塞建连；个别平台不支持则忽略）。
-  Future<void> _applySenderTuning(RTCPeerConnection pc) async {
-    try {
-      for (final sender in await pc.getSenders()) {
-        final params = sender.parameters;
-        final encodings = params.encodings;
-        if (encodings == null || encodings.isEmpty) continue;
-        final e = encodings.first;
-        e.maxFramerate ??= 30;
-        e.maxBitrate ??= _maxVideoBitrate;
-        e.minBitrate ??= _minVideoBitrate;
-        e.priority = RTCPriorityType.high;
-        params.degradationPreference =
-            RTCDegradationPreference.MAINTAIN_FRAMERATE;
-        await sender.setParameters(params);
+    final old = session.pc;
+    session.pc = null;
+    session.remoteReady = false;
+    session.connected = false;
+    session.pendingIce.clear();
+    session.connectWait = null;
+    if (old != null) {
+      try {
+        await old.close();
+      } catch (_) {}
+    }
+    if (session.conn.closed || !_peers.containsKey(session.conn.id)) return false;
+
+    final pc = await createPeerConnection(session.relayConfig.iceConfiguration());
+    if (session.conn.closed || !_peers.containsKey(session.conn.id)) {
+      try {
+        await pc.close();
+      } catch (_) {}
+      return false;
+    }
+    session.pc = pc;
+    final wait = Completer<void>();
+    session.connectWait = wait;
+    _bindPeerEvents(session, pc);
+    await _attachStream(pc, stream, quality);
+    final offer = await pc.createOffer({
+      'offerToReceiveAudio': false,
+      'offerToReceiveVideo': false,
+    });
+    await pc.setLocalDescription(offer);
+    session.builtQualityId = quality.id;
+    session.builtScale = quality.scaleForHeight(_captureHeight);
+    // 每次重建后清空探测状态，等新连接连通后再按新会话探测一次。
+    session.resolutionProbed = false;
+    session.conn.sendOp(Ops.offer, {'sdp': offer.sdp});
+    debugPrint(
+      'ET Mirror: quality ${session.device} -> ${quality.id} '
+      '(renegotiated, scale=${session.builtScale.toStringAsFixed(2)}, '
+      'source=${_captureWidth ?? '?'}x${_captureHeight ?? '?'})',
+    );
+    if (waitForConnected) {
+      try {
+        await wait.future.timeout(const Duration(seconds: 6));
+      } catch (_) {
+        // 未在超时内连通时继续后续流程；连接失败由状态回调清理。
       }
-    } catch (_) {
-      // 某些平台/编码器不支持动态 setParameters，忽略并沿用默认自适应。
+    }
+    return true;
+  }
+
+  /// 观看端请求切换画质：记录目标档位并按需重建该会话的发送连接。
+  Future<void> _handleQuality(SignalingConnection conn, String qualityId) async {
+    final quality = VideoQualityPreset.fromId(qualityId);
+    final session = _peers[conn.id];
+    if (session == null) {
+      // 客户端可能在 pair_ok 后立刻下发画质，此时会话仍在建立；先暂存。
+      _pendingQuality[conn.id] = quality;
+      return;
+    }
+    session.desiredQuality = quality;
+    if (session.pc != null &&
+        session.builtQualityId == quality.id &&
+        (session.builtScale - quality.scaleForHeight(_captureHeight)).abs() <
+            0.01 &&
+        !session.rebuildRunning) {
+      _sendQualityOk(session, quality, applied: true);
+      return;
+    }
+    await _runRebuildLoop(session);
+  }
+
+  void _sendQualityOk(
+    PeerSession session,
+    VideoQualityPreset quality, {
+    required bool applied,
+  }) {
+    session.conn.sendOp(Ops.qualityOk, {
+      'quality': quality.id,
+      'applied': applied,
+      'scale': quality.scaleForHeight(_captureHeight),
+      if (_captureWidth != null) 'sourceWidth': _captureWidth,
+      if (_captureHeight != null) 'sourceHeight': _captureHeight,
+    });
+  }
+
+  /// 串行处理同一会话的画质切换；切换期间连续点击时只保留最新目标档位。
+  Future<void> _runRebuildLoop(PeerSession session) async {
+    if (session.rebuildRunning) return;
+    session.rebuildRunning = true;
+    try {
+      while (true) {
+        if (session.conn.closed || !_peers.containsKey(session.conn.id)) return;
+        final target = session.desiredQuality;
+        final targetScale = target.scaleForHeight(_captureHeight);
+        final alreadyMatches = session.pc != null &&
+            session.builtQualityId == target.id &&
+            (session.builtScale - targetScale).abs() < 0.01;
+        if (alreadyMatches) break;
+        final ok = await _buildPeerForQuality(
+          session,
+          target,
+          waitForConnected: true,
+        );
+        if (session.conn.closed || !_peers.containsKey(session.conn.id)) return;
+        _sendQualityOk(session, target, applied: ok);
+        if (!ok) break;
+        if (session.desiredQuality.id == target.id) break;
+      }
+    } catch (e) {
+      debugPrint('ET Mirror: 切换画质失败: $e');
+      if (!session.conn.closed) {
+        _sendQualityOk(session, session.desiredQuality, applied: false);
+      }
+    } finally {
+      session.rebuildRunning = false;
+    }
+  }
+
+  /// 回退探测源画面分辨率：当平台无法读取显示器尺寸时，从发送端
+  /// outbound-rtp 统计里持续取最大值（编码器带宽爬坡时前期帧尺寸偏小，
+  /// 必须在未降采样阶段多次采样取峰值，才能还原真实源尺寸）。
+  Future<void> _scheduleProbeCaptureResolution(PeerSession session) async {
+    if (_captureHeight != null) {
+      session.resolutionProbed = true;
+      return;
+    }
+    if (session.probingResolution) return;
+    session.probingResolution = true;
+    var bestH = 0;
+    try {
+      for (var attempt = 0; attempt < 16; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (session.pc == null || !_peers.containsKey(session.conn.id)) break;
+        int? width;
+        int? height;
+        try {
+          final reports = await session.pc?.getStats();
+          if (reports != null) {
+            for (final r in reports) {
+              if (r.type != 'outbound-rtp') continue;
+              final v = r.values;
+              final kind = v['kind'] ?? v['mediaType'];
+              if (kind != null && kind != 'video') continue;
+              final w = v['frameWidth'];
+              final h = v['frameHeight'];
+              if (w is num && h is num && w > 0 && h > 0) {
+                width = w.toInt();
+                height = h.toInt();
+                break;
+              }
+            }
+          }
+        } catch (_) {}
+        if (width != null && height != null && height > bestH) {
+          bestH = height;
+          _captureWidth = width;
+          _captureHeight = height;
+          debugPrint('ET Mirror: 源画面分辨率探测更新 $width x $height');
+          // 新发现的真实分辨率影响降采样倍数时，为在线观看端按目标档位重建。
+          for (final peer in _peers.values.toList()) {
+            if (peer.pc == null) continue;
+            final want = peer.desiredQuality.scaleForHeight(_captureHeight);
+            if ((peer.builtScale - want).abs() > 0.01) {
+              unawaited(_runRebuildLoop(peer));
+            }
+          }
+        }
+      }
+      session.resolutionProbed = true;
+    } finally {
+      session.probingResolution = false;
     }
   }
 
@@ -377,6 +600,26 @@ class MirrorServer {
       try {
         videoTrack.enabled = true;
       } catch (_) {}
+      // 先取轨道自带的宽高（部分平台提供），没有则读取真实显示器分辨率。
+      try {
+        final settings = videoTrack.getSettings();
+        final w = settings['width'];
+        final h = settings['height'];
+        if (w is num && h is num && w > 0 && h > 0) {
+          _captureWidth = w.toInt();
+          _captureHeight = h.toInt();
+        }
+      } catch (_) {}
+      if (_captureHeight == null) {
+        final displaySize = await resolveCaptureSourceSize();
+        if (displaySize != null) {
+          _captureWidth = displaySize.width;
+          _captureHeight = displaySize.height;
+          debugPrint(
+            'ET Mirror: 屏幕源分辨率 ${displaySize.width}x${displaySize.height}',
+          );
+        }
+      }
       // 用户在系统录屏状态栏里点“停止共享”时同步回待机状态。
       videoTrack.onEnded = () {
         if (identical(_screenStream, stream)) {
@@ -489,6 +732,8 @@ class MirrorServer {
   void _bindPeerEvents(PeerSession session, RTCPeerConnection pc) {
     // 本地 ICE 候选逐条经 WebSocket 发给客户端
     pc.onIceCandidate = (candidate) {
+      // 切换画质时旧连接会被关闭，忽略旧连接迟到的候选。
+      if (!identical(session.pc, pc)) return;
       final c = candidate.candidate;
       if (c == null || c.isEmpty) return;
       if (!allowIceCandidate(c, session.relayConfig)) return;
@@ -499,8 +744,16 @@ class MirrorServer {
       });
     };
     pc.onConnectionState = (state) {
+      if (!identical(session.pc, pc)) return;
       session.connected =
           state == RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+      if (session.connected) {
+        final wait = session.connectWait;
+        if (wait != null && !wait.isCompleted) wait.complete();
+        if (!session.resolutionProbed && !session.probingResolution) {
+          unawaited(_scheduleProbeCaptureResolution(session));
+        }
+      }
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
         _removePeer(session.conn.id);
@@ -515,10 +768,15 @@ class MirrorServer {
   }
 
   Future<void> _removePeer(String connId) async {
+    _pendingQuality.remove(connId);
     final session = _peers.remove(connId);
     if (session == null) return;
+    final pc = session.pc;
+    session.pc = null;
+    final wait = session.connectWait;
+    if (wait != null && !wait.isCompleted) wait.complete();
     try {
-      await session.pc?.close();
+      await pc?.close();
     } catch (_) {}
     await session.conn.close();
     // 所有观看端断开后仍保持实时监控/捕获流，等待下一个客户端直接接入；
@@ -531,6 +789,7 @@ class MirrorServer {
     _captureEpoch++;
     final peers = _peers.values.toList();
     _peers.clear();
+    _pendingQuality.clear();
     for (final p in peers) {
       try {
         await p.pc?.close();
@@ -543,6 +802,8 @@ class MirrorServer {
   }
 
   Future<void> _stopCapture() async {
+    _captureWidth = null;
+    _captureHeight = null;
     final stream = _screenStream;
     _screenStream = null;
     if (stream != null) {

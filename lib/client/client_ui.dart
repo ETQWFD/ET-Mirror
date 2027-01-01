@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -12,6 +15,7 @@ import '../app/update_ui.dart';
 import '../core/app_info.dart';
 import '../core/protocol.dart';
 import '../core/relay_config.dart';
+import '../core/video_quality.dart';
 import '../desktop/desktop_shell.dart';
 import 'client_controller.dart';
 import 'client_settings_page.dart';
@@ -750,15 +754,99 @@ class _FailedView extends ConsumerWidget {
   }
 }
 
-class _PlayerView extends ConsumerWidget {
+class _PlayerView extends ConsumerStatefulWidget {
   const _PlayerView({required this.state});
 
   final ClientState state;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final controller = ref.read(clientControllerProvider.notifier);
-    final renderer = controller.renderer;
+  ConsumerState<_PlayerView> createState() => _PlayerViewState();
+}
+
+class _PlayerViewState extends ConsumerState<_PlayerView> {
+  final TransformationController _transform = TransformationController();
+  Timer? _hintTimer;
+  bool _zoomed = false;
+  bool _showHint = true;
+  Offset _doubleTapPosition = Offset.zero;
+
+  bool get _isMobile =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
+  @override
+  void initState() {
+    super.initState();
+    _enterLandscapeFullscreen();
+    _hintTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _showHint = false);
+    });
+    _transform.addListener(_onTransformChanged);
+  }
+
+  void _onTransformChanged() {
+    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.05;
+    if (zoomed != _zoomed && mounted) {
+      setState(() => _zoomed = zoomed);
+    }
+  }
+
+  /// 手机端进入播放页自动切到横屏 + 沉浸式全屏，让画面尽可能铺满屏幕。
+  void _enterLandscapeFullscreen() {
+    if (!_isMobile) return;
+    unawaited(
+      SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]),
+    );
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+  }
+
+  void _restorePortraitSystemUi() {
+    if (!_isMobile) return;
+    unawaited(
+      SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+        DeviceOrientation.portraitUp,
+      ]),
+    );
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+  }
+
+  @override
+  void dispose() {
+    _hintTimer?.cancel();
+    _transform.removeListener(_onTransformChanged);
+    _transform.dispose();
+    _restorePortraitSystemUi();
+    super.dispose();
+  }
+
+  void _resetZoom() {
+    _transform.value = Matrix4.identity();
+  }
+
+  /// 双击 / 点击放大按钮：在 1x 与 2x 间切换；双击时围绕点击位置放大。
+  void _toggleZoom([Offset? focal]) {
+    if (_zoomValue > 1.05) {
+      _resetZoom();
+      return;
+    }
+    Offset center = focal ?? Offset.zero;
+    if (focal == null) {
+      final box = context.findRenderObject() as RenderBox?;
+      if (box != null) center = box.size.center(Offset.zero);
+    }
+    const factor = 2.0;
+    _transform.value = Matrix4.identity()
+      ..translateByDouble(center.dx, center.dy, 0, 1)
+      ..scaleByDouble(factor, factor, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+  }
+
+  double get _zoomValue => _transform.value.getMaxScaleOnAxis();
+
+  String _statsText(ClientState state) {
     final stats = state.stats;
     final statsParts = <String>[];
     if (stats != null) {
@@ -775,17 +863,42 @@ class _PlayerView extends ConsumerWidget {
         statsParts.add(stats.path!);
       }
     }
+    statsParts.add(state.quality.shortLabel);
+    return statsParts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final controller = ref.read(clientControllerProvider.notifier);
+    final renderer = controller.renderer;
+    final statsParts = _statsText(state);
     return ColoredBox(
       color: Colors.black,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Center(
-            child: RepaintBoundary(
-              child: RTCVideoView(
-                renderer,
-                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                mirror: false,
+          // 双指缩放 / 放大后单指拖动；双击在 1x / 2x 间切换。
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onDoubleTapDown: (details) {
+              _doubleTapPosition = details.localPosition;
+            },
+            onDoubleTap: () => _toggleZoom(_doubleTapPosition),
+            child: InteractiveViewer(
+              transformationController: _transform,
+              minScale: 1.0,
+              maxScale: 4.0,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox.expand(
+                child: RepaintBoundary(
+                  child: RTCVideoView(
+                    renderer,
+                    objectFit:
+                        RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                    mirror: false,
+                  ),
+                ),
               ),
             ),
           ),
@@ -794,7 +907,7 @@ class _PlayerView extends ConsumerWidget {
             left: 0,
             right: 0,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 26),
               decoration: const BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
@@ -804,9 +917,20 @@ class _PlayerView extends ConsumerWidget {
               ),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 560;
+                  final compact = constraints.maxWidth < 700;
                   final title = state.roomName ?? '';
-                  final statsText = statsParts.join(' · ');
+                  final qualityButton = _QualityButton(
+                    current: state.quality,
+                    compact: compact,
+                    onSelected: (preset) =>
+                        controller.setQuality(preset),
+                  );
+                  final disconnect = EtDangerButton(
+                    label: '断开',
+                    icon: Symbols.link_off_rounded,
+                    compact: compact,
+                    onPressed: () => controller.disconnect(),
+                  );
                   if (!compact) {
                     return Row(
                       children: [
@@ -828,7 +952,7 @@ class _PlayerView extends ConsumerWidget {
                         const Spacer(),
                         if (statsParts.isNotEmpty) ...[
                           Text(
-                            statsText,
+                            statsParts,
                             style: const TextStyle(
                               fontSize: 12,
                               color: EtColors.muted,
@@ -837,15 +961,13 @@ class _PlayerView extends ConsumerWidget {
                           ),
                           const SizedBox(width: 14),
                         ],
-                        EtDangerButton(
-                          label: '断开',
-                          icon: Symbols.link_off_rounded,
-                          onPressed: () => controller.disconnect(),
-                        ),
+                        qualityButton,
+                        const SizedBox(width: 10),
+                        disconnect,
                       ],
                     );
                   }
-                  // 手机窄屏：房间名/实时统计放两行，断开按钮使用紧凑尺寸，避免溢出。
+                  // 手机窄屏：房间名 / 统计信息放两行，画质与断开使用紧凑按钮。
                   return Row(
                     children: [
                       const ByEtBadge(),
@@ -870,7 +992,7 @@ class _PlayerView extends ConsumerWidget {
                             if (statsParts.isNotEmpty) ...[
                               const SizedBox(height: 2),
                               Text(
-                                statsText,
+                                statsParts,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
@@ -884,24 +1006,209 @@ class _PlayerView extends ConsumerWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      EtDangerButton(
-                        label: '断开',
-                        icon: Symbols.link_off_rounded,
-                        compact: true,
-                        onPressed: () => controller.disconnect(),
-                      ),
+                      qualityButton,
+                      const SizedBox(width: 8),
+                      disconnect,
                     ],
                   );
                 },
               ),
             ),
           ),
+          // 放大 / 还原按钮：不依赖手势也能一键放大，方便手机横屏观看。
+          Positioned(
+            right: 14,
+            bottom: 14,
+            child: SafeArea(
+              child: _RoundOverlayButton(
+                icon: _zoomed
+                    ? Symbols.zoom_out_map_rounded
+                    : Symbols.zoom_in_rounded,
+                tooltip: _zoomed ? '还原画面' : '放大画面',
+                label: _zoomed ? '1×' : '放大',
+                onTap: () => _toggleZoom(),
+              ),
+            ),
+          ),
+          if (_showHint)
+            Positioned(
+              left: 16,
+              bottom: 18,
+              child: SafeArea(
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x99000000),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text(
+                      '双指缩放 · 双击放大',
+                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 }
 
+class _QualityButton extends StatelessWidget {
+  const _QualityButton({
+    required this.current,
+    required this.compact,
+    required this.onSelected,
+  });
+
+  final VideoQualityPreset current;
+  final bool compact;
+  final ValueChanged<VideoQualityPreset> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<VideoQualityPreset>(
+      tooltip: '切换画质',
+      initialValue: current,
+      position: PopupMenuPosition.under,
+      color: EtColors.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(EtDims.radius),
+        side: const BorderSide(color: EtColors.border),
+      ),
+      onSelected: onSelected,
+      itemBuilder: (context) => [
+        for (final preset in VideoQualityPreset.values)
+          PopupMenuItem<VideoQualityPreset>(
+            value: preset,
+            height: 58,
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 22,
+                  child: preset.id == current.id
+                      ? const Icon(
+                          Icons.check_rounded,
+                          size: 18,
+                          color: EtColors.primary,
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        preset.label,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        preset.detail,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: EtColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 10,
+          vertical: 7,
+        ),
+        decoration: BoxDecoration(
+          color: const Color(0x22FFFFFF),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0x44FFFFFF)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Symbols.hd_rounded, size: 16, color: Colors.white),
+            const SizedBox(width: 4),
+            Text(
+              compact ? current.shortLabel : '画质 ${current.label}',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            const Icon(
+              Symbols.expand_more_rounded,
+              size: 16,
+              color: Colors.white70,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RoundOverlayButton extends StatelessWidget {
+  const _RoundOverlayButton({
+    required this.icon,
+    required this.tooltip,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: const Color(0x99000000),
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 18, color: Colors.white),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// 输入 4 位配对码弹窗：由 State 持有控制器，避免弹窗关闭动画期间提前释放崩溃。
 class _CodeDialog extends StatefulWidget {

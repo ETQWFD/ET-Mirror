@@ -269,4 +269,77 @@ void main() {
     await _waitUntil(() => bad.phase == RelayHostPhase.error);
     expect(bad.error, contains('401'));
   });
+
+  test('TLS 直连：HTTPS 健康检查 + WSS 转发（自签名证书）', () async {
+    final cert = 'test/fixtures/relay_tls_cert.pem';
+    final key = 'test/fixtures/relay_tls_key.pem';
+    final tlsServer = RelayServer(
+      key: _key,
+      port: 0,
+      bindAddress: '127.0.0.1',
+      tlsCertPath: cert,
+      tlsKeyPath: key,
+    );
+    await tlsServer.start();
+    addTearDown(tlsServer.stop);
+    expect(tlsServer.isTls, isTrue);
+    final tlsBase = '127.0.0.1:${tlsServer.portInUse}';
+
+    bool trustSelfSigned(X509Certificate? c, String host, int port) => true;
+    final http = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..badCertificateCallback = trustSelfSigned;
+    try {
+      final req = await http.getUrl(Uri.parse('https://$tlsBase/health'));
+      final resp = await req.close();
+      final body = await resp.transform(utf8.decoder).join();
+      final health = Map<String, dynamic>.from(jsonDecode(body) as Map);
+      expect(resp.statusCode, 200);
+      expect(health['ok'], isTrue);
+      expect(health['tls'], isTrue);
+    } finally {
+      http.close(force: true);
+    }
+
+    // 明文 ws:// 无法连接 TLS 端口
+    await expectLater(
+      WebSocket.connect('ws://$tlsBase/ws?role=client', headers: {'x-et-key': _key}),
+      throwsA(isA<Object>()),
+    );
+
+    final wsClient = HttpClient()..badCertificateCallback = trustSelfSigned;
+    addTearDown(() => wsClient.close(force: true));
+    Future<WebSocket> ws(String path) => WebSocket.connect(
+          'wss://$tlsBase$path',
+          headers: {'x-et-key': _key},
+          customClient: wsClient,
+        );
+
+    final host = await ws('/ws?role=host&id=555000111&name=tls-host');
+    final hostIt = StreamIterator<dynamic>(host);
+    await _waitUntil(() => tlsServer.onlineDeviceCount == 1);
+    final client = await ws('/ws?role=client');
+    final clientIt = StreamIterator<dynamic>(client);
+    client.add(jsonEncode({'op': 'connect', 'target': '555000111'}));
+    expect((await _nextJson(clientIt))['relay'], 'connected');
+    expect((await _nextJson(hostIt))['relay'], 'open');
+    client.add(jsonEncode({'op': 'quality', 'quality': '4k'}));
+    final forwarded = await _nextJson(hostIt);
+    expect(forwarded['relay'], 'msg');
+    expect(forwarded['data']['op'], 'quality');
+    expect(forwarded['data']['quality'], '4k');
+    await client.close();
+    await host.close();
+  });
+
+  test('TLS 证书与私钥必须同时配置', () async {
+    final bad = RelayServer(
+      key: _key,
+      port: 0,
+      bindAddress: '127.0.0.1',
+      tlsCertPath: 'test/fixtures/relay_tls_cert.pem',
+    );
+    await expectLater(bad.start(), throwsArgumentError);
+  });
 }
+

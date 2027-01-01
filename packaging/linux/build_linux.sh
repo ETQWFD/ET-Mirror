@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-VERSION="1.2.1"
+VERSION="1.2.2"
 ARCH="amd64"
 DIST="$ROOT/dist/linux"
 FLUTTER_BIN="${FLUTTER_BIN:-/home/user/dev/flutter/bin/flutter}"
@@ -26,6 +26,8 @@ build_role() {
   local pkg="et-mirror-$role"
 
   echo "==> flutter build linux --release ($role)"
+  # CMake 只在配置期读取 ET_ROLE；清掉该角色构建目录，确保可执行文件名与 APPLICATION_ID 正确。
+  rm -rf "$ROOT/build/linux/x64/$role"
   ET_ROLE="$role" "$FLUTTER_BIN" build linux --release -t "lib/main_${role}.dart" --flavor "$role"
 
   local bundle="$ROOT/build/linux/x64/$role/release/bundle"
