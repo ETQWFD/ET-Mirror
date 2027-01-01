@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../app/role_icon.dart';
 import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
@@ -33,7 +34,15 @@ class ServerApp extends StatelessWidget {
 }
 
 class ServerPage extends ConsumerStatefulWidget {
-  const ServerPage({super.key});
+  const ServerPage({
+    super.key,
+    this.enableDesktopShell = true,
+    this.autoCheckUpdate = true,
+  });
+
+  /// 测试环境下可关闭窗口/托盘初始化与自动更新检查。
+  final bool enableDesktopShell;
+  final bool autoCheckUpdate;
 
   @override
   ConsumerState<ServerPage> createState() => _ServerPageState();
@@ -45,19 +54,38 @@ class _ServerPageState extends ConsumerState<ServerPage> {
   @override
   void initState() {
     super.initState();
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && widget.enableDesktopShell) {
       _shell = DesktopShell(
         title: AppInfo.windowTitle('server'),
         navigatorKey: serverNavigatorKey,
+        role: 'server',
       );
-      WidgetsBinding.instance.addPostFrameCallback((_) => _shell!.init());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _shell!.init();
+        _shell!.setStatus('等待开始监控');
+      });
     }
     // 启动后自动检查更新：只看服务端自己的版本，无更新/已跳过时不打扰
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future<void>.delayed(const Duration(seconds: 4), () {
-        if (mounted) unawaited(UpdateUi.autoCheck(context, role: 'server'));
+    if (widget.autoCheckUpdate) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        Future<void>.delayed(const Duration(seconds: 4), () {
+          if (mounted) unawaited(UpdateUi.autoCheck(context, role: 'server'));
+        });
       });
-    });
+    }
+  }
+
+  String _shellStatus(ServerState s) {
+    switch (s.phase) {
+      case ServerPhase.starting:
+        return '正在启动实时监控';
+      case ServerPhase.sharing:
+        return s.connectedCount > 0
+            ? '实时监控中 · 投屏 ${s.connectedCount} 台'
+            : '实时监控中';
+      case ServerPhase.standby:
+        return '等待开始监控';
+    }
   }
 
   Future<void> _showPairDialog(PairPrompt prompt) async {
@@ -102,6 +130,7 @@ class _ServerPageState extends ConsumerState<ServerPage> {
   @override
   Widget build(BuildContext context) {
     ref.listen<ServerState>(serverControllerProvider, (prev, next) {
+      _shell?.setStatus(_shellStatus(next));
       final prompt = next.prompt;
       if (prompt != null && !identical(prev?.prompt, prompt)) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _showPairDialog(prompt));
@@ -151,37 +180,130 @@ class _ServerHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        const ByEtBadge(),
-        const SizedBox(width: 12),
-        const Icon(Symbols.cast_rounded, size: 22, color: EtColors.text),
-        const SizedBox(width: 8),
-        const Text(
-          'ET Mirror',
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(width: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: EtColors.surface,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: EtColors.border),
-          ),
-          child: const Text(
-            '服务端',
-            style: TextStyle(fontSize: 12, color: EtColors.muted),
-          ),
-        ),
-        const Spacer(),
-        EtOutlinedButton(
-          label: '设置',
-          icon: Symbols.settings_rounded,
-          onPressed: onSettings,
-        ),
-      ],
+    final settings = EtOutlinedButton(
+      label: '设置',
+      icon: Symbols.settings_rounded,
+      onPressed: onSettings,
+      compact: true,
     );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 640;
+        const rolePill = _RolePill();
+        if (!compact) {
+          return Row(
+            children: [
+              const ByEtBadge(),
+              const SizedBox(width: 12),
+              const RoleIcon(role: 'server', size: 26),
+              const SizedBox(width: 8),
+              const Text(
+                'ET Mirror',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(width: 8),
+              rolePill,
+              const Spacer(),
+              _ServerStatusChip(state: state),
+              const SizedBox(width: 16),
+              settings,
+            ],
+          );
+        }
+        // 手机窄屏：标题单独一行，状态与设置放第二行，避免头部被裁切。
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const ByEtBadge(),
+                const SizedBox(width: 10),
+                const RoleIcon(role: 'server', size: 24),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'ET Mirror',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                rolePill,
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: _ServerStatusChip(state: state)),
+                const SizedBox(width: 8),
+                settings,
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _RolePill extends StatelessWidget {
+  const _RolePill();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: EtColors.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: EtColors.border),
+      ),
+      child: const Text(
+        '服务端',
+        style: TextStyle(fontSize: 12, color: EtColors.muted),
+      ),
+    );
+  }
+}
+
+class _ServerStatusChip extends StatelessWidget {
+  const _ServerStatusChip({required this.state});
+
+  final ServerState state;
+
+  @override
+  Widget build(BuildContext context) {
+    if (state.phase == ServerPhase.starting) {
+      return const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(strokeWidth: 2, color: EtColors.warn),
+          ),
+          SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              '正在启动实时监控',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 14),
+            ),
+          ),
+        ],
+      );
+    }
+    if (state.isSharing) {
+      return StatusDot(
+        color: EtColors.success,
+        label: state.connectedCount > 0
+            ? '实时监控中 · 投屏 ${state.connectedCount} 台'
+            : '实时监控中',
+      );
+    }
+    return const StatusDot(color: EtColors.muted, label: '等待开始监控');
   }
 }
 
@@ -247,43 +369,53 @@ class _QrPanel extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 18),
-          Container(
-            width: 248,
-            height: 248,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(EtDims.radius),
-            ),
-            child: state.ready
-                ? QrImageView(
-                    data: qrText,
-                    size: 228,
-                    version: QrVersions.auto,
-                    backgroundColor: Colors.white,
-                    eyeStyle: const QrEyeStyle(
-                      eyeShape: QrEyeShape.square,
-                      color: Color(0xFF0D1117),
-                    ),
-                    dataModuleStyle: const QrDataModuleStyle(
-                      dataModuleShape: QrDataModuleShape.square,
-                      color: Color(0xFF0D1117),
-                    ),
-                  )
-                : const Center(
-                    child: CircularProgressIndicator(
-                      color: EtColors.primary,
-                      strokeWidth: 2,
-                    ),
-                  ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              // 手机窄屏自适应二维码尺寸，避免固定 248px 撑破卡片
+              final available = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : 248.0;
+              final qrBox = (available - 4).clamp(160.0, 248.0);
+              final qrInner = qrBox - 20;
+              return Container(
+                width: qrBox,
+                height: qrBox,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(EtDims.radius),
+                ),
+                child: state.ready
+                    ? QrImageView(
+                        data: qrText,
+                        size: qrInner,
+                        version: QrVersions.auto,
+                        backgroundColor: Colors.white,
+                        eyeStyle: const QrEyeStyle(
+                          eyeShape: QrEyeShape.square,
+                          color: Color(0xFF0D1117),
+                        ),
+                        dataModuleStyle: const QrDataModuleStyle(
+                          dataModuleShape: QrDataModuleShape.square,
+                          color: Color(0xFF0D1117),
+                        ),
+                      )
+                    : const Center(
+                        child: CircularProgressIndicator(
+                          color: EtColors.primary,
+                          strokeWidth: 2,
+                        ),
+                      ),
+              );
+            },
           ),
           const SizedBox(height: 18),
           Text(
             state.pairCode,
             style: const TextStyle(
-              fontSize: 44,
+              fontSize: 42,
               fontWeight: FontWeight.w700,
-              letterSpacing: 14,
+              letterSpacing: 12,
               height: 1.0,
               fontFeatures: [FontFeature.tabularFigures()],
             ),
@@ -318,6 +450,10 @@ class _InfoPanel extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (state.firewallBlocked) ...[
+          _FirewallCard(onFix: controller.fixWindowsFirewall),
+          const SizedBox(height: 16),
+        ],
         EtCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -332,47 +468,82 @@ class _InfoPanel extends ConsumerWidget {
                     '状态',
                     style: TextStyle(color: EtColors.muted, fontSize: 13),
                   ),
-                  const Spacer(),
-                  _PhaseIndicator(state: state),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: _PhaseIndicator(state: state),
+                    ),
+                  ),
                 ],
               ),
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: Divider(height: 1),
               ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  const Text(
-                    '当前连接数',
-                    style: TextStyle(color: EtColors.muted, fontSize: 13),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    '${state.connectedCount}',
-                    style: const TextStyle(
-                      fontSize: 40,
-                      fontWeight: FontWeight.w700,
-                      height: 1.0,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 4),
-                    child: Text(
-                      '台设备',
-                      style: TextStyle(color: EtColors.muted, fontSize: 13),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (state.isSharing)
-                    EtDangerButton(
-                      label: '停止共享',
-                      icon: Symbols.stop_circle_rounded,
-                      onPressed: () => controller.stopSharing(),
-                    ),
-                ],
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 340;
+                  final countRow = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '${state.connectedCount}',
+                        style: const TextStyle(
+                          fontSize: 40,
+                          fontWeight: FontWeight.w700,
+                          height: 1.0,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          '台设备',
+                          style: TextStyle(color: EtColors.muted, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  );
+                  final action = _MonitorButton(state: state, controller: controller);
+                  if (compact) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              '当前连接数',
+                              style: TextStyle(
+                                color: EtColors.muted,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const Spacer(),
+                            countRow,
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Align(alignment: Alignment.centerRight, child: action),
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      const Text(
+                        '当前连接数',
+                        style: TextStyle(color: EtColors.muted, fontSize: 13),
+                      ),
+                      const SizedBox(width: 12),
+                      countRow,
+                      const Spacer(),
+                      action,
+                    ],
+                  );
+                },
               ),
               if (state.viewers.isNotEmpty) ...[
                 const SizedBox(height: 14),
@@ -416,11 +587,94 @@ class _InfoPanel extends ConsumerWidget {
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: 4),
           child: Text(
-            '同一局域网内，在客户端选择本房间，或扫描二维码配对。',
-            style: TextStyle(color: EtColors.muted, fontSize: 13),
+            '启动后自动实时监控并持续同步屏幕；客户端配对确认后即可观看实时画面，全部断开后仍保持监控。',
+            style: TextStyle(color: EtColors.muted, fontSize: 13, height: 1.5),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 实时监控操作按钮：未开始/未授权时显示“开始监控”，监控中显示“停止监控”。
+class _MonitorButton extends StatelessWidget {
+  const _MonitorButton({required this.state, required this.controller});
+
+  final ServerState state;
+  final ServerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    if (state.phase == ServerPhase.starting) {
+      return const EtOutlinedButton(
+        label: '启动中…',
+        icon: Symbols.sensors_rounded,
+        onPressed: null,
+        compact: true,
+      );
+    }
+    if (state.isSharing) {
+      return EtDangerButton(
+        label: '停止监控',
+        icon: Symbols.stop_circle_rounded,
+        compact: true,
+        onPressed: () => controller.stopSharing(),
+      );
+    }
+    return EtPrimaryButton(
+      label: '开始监控',
+      icon: Symbols.sensors_rounded,
+      onPressed: () => controller.startMonitoring(),
+    );
+  }
+}
+
+class _FirewallCard extends StatelessWidget {
+  const _FirewallCard({required this.onFix});
+
+  final VoidCallback onFix;
+
+  @override
+  Widget build(BuildContext context) {
+    final warn = EtColors.warn;
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: warn.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(EtDims.radius),
+        border: Border.all(color: warn.withValues(alpha: 0.55)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Symbols.shield_rounded, size: 20, color: warn),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Windows 防火墙可能拦截客户端连接',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '客户端能看到本机却连接超时，通常是 Windows 防火墙未放行 TCP 45679。点击下方按钮并在系统提示中点击“是”，即可放行端口。',
+            style: TextStyle(color: EtColors.muted, fontSize: 13, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerRight,
+            child: EtPrimaryButton(
+              label: '一键放行端口',
+              icon: Symbols.shield_rounded,
+              onPressed: onFix,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -432,24 +686,7 @@ class _PhaseIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (state.phase == ServerPhase.starting) {
-      return const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 12,
-            height: 12,
-            child: CircularProgressIndicator(strokeWidth: 2, color: EtColors.warn),
-          ),
-          SizedBox(width: 8),
-          Text('正在启动共享', style: TextStyle(fontSize: 14)),
-        ],
-      );
-    }
-    if (state.isSharing) {
-      return const StatusDot(color: EtColors.success, label: '正在共享画面');
-    }
-    return const StatusDot(color: EtColors.muted, label: '等待连接');
+    return _ServerStatusChip(state: state);
   }
 }
 

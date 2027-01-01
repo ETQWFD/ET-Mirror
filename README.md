@@ -2,7 +2,7 @@
 
 > 同一局域网内，把「服务端」的屏幕低延迟实时投到「客户端」。纯局域网直连，不经过任何公网服务器；Dart + Flutter 一套代码，覆盖 Android / Windows / Linux / macOS。
 
-- 当前版本：**1.1.0**（ETOS）
+- 当前版本：**1.1.1**（ETOS）
 - 官方仓库：<https://github.com/ETQWFD/ET-Mirror>
 - 发布页：<https://github.com/ETQWFD/ET-Mirror/releases>
 - 品牌与版权：**ETOS** · 版权所有 © 2027 ETOS 保留所有权利
@@ -64,35 +64,36 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
 
 ---
 
-## 2. 功能清单（1.1.0）
+## 2. 功能清单（1.1.1）
 
 ### 2.1 服务端（画面源）
 
-- 首页左侧：扫码配对卡片（二维码 + 4 位大号配对码 + 「刷新配对码」按钮）；左上角为 **ETOS** 品牌徽标
-- 首页右侧：房间名（默认 `ETOS Mirror`）、本机地址 `ip:wsPort`、状态（等待连接 / 正在准备画面 / 正在共享画面）、当前连接数、观看端设备列表、「停止共享」按钮
+- 首页左侧：扫码配对卡片（二维码 + 4 位大号配对码 + 「刷新配对码」按钮），窄屏自适应尺寸；左上角为 **ETOS** 品牌徽标与**服务端角色图标**（白色手机 + 发送信号波）
+- 首页右侧：房间名（默认 `ETOS Mirror`）、本机地址 `ip:wsPort`、状态（等待开始监控 / 正在启动实时监控 / 实时监控中）、当前连接数、观看端设备列表、「停止监控」按钮；**启动约 350ms 后自动进入实时监控**，即使没有客户端也持续采样屏幕，新客户端接入可直接复用画面流；所有观看端断开后继续监控，只有用户手动「停止监控」才结束
 - 收到配对请求：弹出「配对请求」确认框（来源设备 / 配对码 / 来源地址；拒绝 / 确认）
-- 共享中：每条配对成功的连接建立一条 PeerConnection 推流；所有观看端断开后自动停止共享回到待机
+- 实时监控中：每条配对成功的连接建立一条 PeerConnection 推流（30fps 上限、6Mbps 上限、MAINTAIN_FRAMERATE 降级策略、包含鼠标指针）；主界面、窗口标题、托盘提示与 Android 常驻通知均显示「实时监控中」/「已开始实时监控 · 正在同步投屏」
 - 设置页：
   - 修改房间名（持久化）
-  - 设备信息（房间 ID / 本机地址 / UDP 发现端口 / 版本 v1.1.0）
+  - 设备信息（房间 ID / 本机地址 / UDP 发现端口 / 版本 v1.1.1）
   - **版本与更新**：显示当前版本、更新来源、更新对象（仅更新服务端，不会更新成客户端），提供「检查更新」按钮
   - **许可协议与免责声明**：中文协议全文页 + 打开 GitHub 仓库
-  - 关于：ET Mirror 服务端 · 版本 1.1.0 · ETOS 出品 · 版权所有 © 2027 ETOS
+  - 关于：ET Mirror 服务端 · 版本 1.1.1 · ETOS 出品 · 版权所有 © 2027 ETOS
 - 桌面端外壳：`window_manager` + `tray_manager`：默认窗口 1040×720（最小 780×560），窗口标题 `ETOS · ET Mirror 服务端`；托盘菜单「显示主界面 / 退出」；关闭按钮与托盘退出均走二次确认（最小化到托盘 / 取消 / 退出）
 - Android 专属（server flavor）：
-  - 采集前启动前台服务 `ScreenShareService`（`foregroundServiceType=mediaProjection`，常驻通知标题固定为 **OK**，渠道名 `ETOS 投屏共享`），再调 `getDisplayMedia` 走系统 MediaProjection 授权
-  - 通知栏「关闭」→ `CloseConfirmActivity` 二次确认 → 确认后回调 Dart 停止共享
+  - 启动后先弹出系统录屏授权（`Helper.requestCapturePermission(fullScreenOnly:true)` 保存 MediaProjection token），授权成功后启动前台服务 `ScreenShareService`（`foregroundServiceType=mediaProjection`，常驻通知标题「ETOS Mirror 服务端」、正文「实时监控中 · 正在同步投屏」），再调 `getDisplayMedia` 复用该 token 开始捕获
+  - 通知栏「停止监控」/「关闭」→ `CloseConfirmActivity` 二次确认 → 确认后回调 Dart 停止监控
   - 设置页「后台保活」：忽略电池优化白名单（检查/申请）、厂商自启动设置跳转
   - 权限：`INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`、`CHANGE_WIFI_MULTICAST_STATE`、`RECORD_AUDIO`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`POST_NOTIFICATIONS`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`；并显式移除扫码库合并进来的 `CAMERA`
 
 ### 2.2 客户端（观看端）
 
-- 附近设备列表：启动即自动扫描；显示房间名 + `ip:port`；首个结果自动聚焦（方向键选择、OK 键连接、返回键退出）；顶部提供「刷新」「扫码配对」「设置」
+- 附近设备列表：启动即自动扫描，同时后台预热渲染器；显示房间名 + `ip:port`；首个结果自动聚焦（方向键选择、OK 键连接、返回键退出）；顶部提供「刷新」「扫码配对」「设置」，手机窄屏自动折成两行不再裁切「设置」
+- 客户端角色图标：白色显示器 + 接收箭头 + 信号波（Android 启动图标、桌面窗口/托盘图标、应用内徽标统一使用）
 - 点击房间 → 输入 4 位配对码（自动聚焦、大号等宽数字）→ 点「连接」或回车提交
-- 连接过程全屏状态页：正在连接服务端 / 等待服务端确认 / 正在建立画面通道（可取消）
-- 播放页：`RTCVideoView` 全屏黑底等比居中渲染；顶部渐变信息条（ETOS 徽标、房间名、分辨率 · 帧率 · 延迟、断开按钮）
+- 连接过程全屏状态页：正在连接服务端 / 等待服务端确认 / 正在建立画面通道（可取消）；WebSocket 连接失败 350ms 后自动重试一次，超时 6 秒，并在超时页给出 `ip:port` 与「在服务端 Windows 防火墙放行 TCP 45679」的排障提示
+- 播放页：`RTCVideoView` 全屏黑底等比居中渲染；顶部渐变信息条（ETOS 徽标、房间名、分辨率 · 帧率 · 延迟、断开按钮），窄屏自动折成两行避免溢出
 - 失败页：按原因给出中文提示，提供「扫码配对」「返回列表」
-- **设置页（1.1.0 新增）**：关于（版本 1.1.0、ETOS 版权）、版本与更新（**只检查并更新客户端**）、许可协议与免责声明、打开 GitHub 仓库
+- **设置页（1.1.1 新增）**：关于（版本 1.1.1、ETOS 版权）、版本与更新（**只检查并更新客户端**）、许可协议与免责声明、打开 GitHub 仓库
 - Android 专属（client flavor）：`CAMERA` 扫码；显式移除 `RECORD_AUDIO` 与 `POST_NOTIFICATIONS`
 
 ### 2.3 检查更新（服务端 / 客户端各自独立）
@@ -107,14 +108,16 @@ etmirror://pair?id=<服务端uuid>&ip=<服务端IP>&port=45679&code=<4位数字>
   - 设置页「检查更新」手动检查：无更新提示「已是最新版本」，网络失败给出中文提示
 - 平台识别：`dart:ffi Abi.current()` 区分 Android arm64 / armv7 / x86_64，`Platform` 区分 Windows / Linux / macOS
 
-### 2.4 品牌、版权与许可协议（1.1.0）
+### 2.4 品牌、版权与许可协议（1.1.1）
+
+- 角色图标：服务端 = 手机发送信号，客户端 = 屏幕接收信号，Android mipmap、Windows `.ico`、Linux 桌面/托盘、应用内徽标统一
 
 - 界面左上角徽标：`ETOS`（服务端首页、设置页、许可协议页、客户端列表/连接/播放/扫码/设置页均展示）
 - 窗口标题、Android 桌面应用名：`ETOS Mirror 服务端` / `ETOS Mirror 客户端`
 - 版权声明（中文）：`版权所有 © 2027 ETOS 保留所有权利`
 - 许可协议：中文《ET Mirror 软件许可协议与免责声明》，涵盖许可范围、使用须知、免责声明（官方对任何直接/间接/附带/惩罚性/后果性损害不承担责任；投屏内容引发的版权、隐私等纠纷由用户自行承担；赔偿责任上限为 0 元）、第三方开源组件、适用法律等；仓库根目录 `LICENSE`，应用内可查看全文
 
-### 2.5 APK 加固（1.1.0）
+### 2.5 APK 加固（1.1.1）
 
 - Dart AOT 符号混淆：`flutter build apk --obfuscate --split-debug-info=build/symbols/<role>`
 - R8 代码混淆 / 压缩 + 资源压缩：`isMinifyEnabled = true`、`isShrinkResources = true`，规则见 `android/app/proguard-rules.pro`（保留 Flutter、flutter_webrtc、MLKit、Kotlin 协程相关类）
@@ -136,12 +139,13 @@ et_mirror/
 │  ├─ app/
 │  │  ├─ theme.dart                           # 主题、组件、ETOS 徽标（ByEtBadge）
 │  │  ├─ license_page.dart                    # 许可协议全文页 + kLicenseText
+  │  ├─ role_icon.dart                       # 服务端/客户端角色图标
 │  │  └─ update_ui.dart                       # 检查更新弹窗（暂不更新 / 立即更新）
 │  ├─ core/
 │  │  ├─ app_info.dart                        # 版本/品牌/版权/仓库与清单地址
 │  │  ├─ update_service.dart                  # 更新检查、角色隔离、平台选择、打开浏览器
 │  │  ├─ protocol.dart / discovery.dart / signaling.dart / local_info.dart
-│  ├─ server/                                 # 服务端核心、控制器、UI、设置页、Android 原生桥
+│  ├─ server/                                 # 服务端核心、控制器、UI、设置页、Windows 防火墙、Android 原生桥
 │  ├─ client/                                 # 客户端核心、控制器、UI、设置页、扫码页
 │  └─ desktop/desktop_shell.dart              # 窗口、托盘、关闭二次确认
 ├─ android/                                   # Gradle（flavor server/client）、加固规则
@@ -155,35 +159,35 @@ et_mirror/
 
 ---
 
-## 4. 发布产物与安装（1.1.0）
+## 4. 发布产物与安装（1.1.1）
 
 ### 4.1 GitHub Releases（推荐下载渠道）
 
 | 角色 | 标签 | 包含产物 |
 | --- | --- | --- |
-| 服务端 | `server-v1.1.0` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
-| 客户端 | `client-v1.1.0` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
+| 服务端 | `server-v1.1.1` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
+| 客户端 | `client-v1.1.1` | 3 个 Android APK、Windows 安装包 + 便携包、Linux deb + tar.gz |
 
 - 发布页：<https://github.com/ETQWFD/ET-Mirror/releases>
 - 每个 Release **只包含一个角色的产物**，与软件内“检查更新”的跳转规则一致
 - 所有产物同时提供 `SHA256SUMS.txt` 校验清单
 
-### 4.2 Windows（x64，1.1.0 新增 EXE 原生构建）
+### 4.2 Windows（x64，1.1.1 新增 EXE 原生构建）
 
-- `ET-Mirror-Server-Setup-1.1.0-x64.exe` / `ET-Mirror-Client-Setup-1.1.0-x64.exe`：Inno Setup 安装包（安装到 `%LOCALAPPDATA%\Programs\ETOS Mirror\...`，创建开始菜单与桌面快捷方式，中文安装向导）
-- `ET-Mirror-Server-1.1.0-windows-x64-portable.zip` / `ET-Mirror-Client-1.1.0-windows-x64-portable.zip`：免安装便携包，解压后运行 `ETMirrorServer.exe` / `ETMirrorClient.exe`
+- `ET-Mirror-Server-Setup-1.1.1-x64.exe` / `ET-Mirror-Client-Setup-1.1.1-x64.exe`：Inno Setup 安装包（安装到 `%LOCALAPPDATA%\Programs\ETOS Mirror\...`，创建开始菜单与桌面快捷方式，中文安装向导）
+- `ET-Mirror-Server-1.1.1-windows-x64-portable.zip` / `ET-Mirror-Client-1.1.1-windows-x64-portable.zip`：免安装便携包，解压后运行 `ETMirrorServer.exe` / `ETMirrorClient.exe`
 - 构建方式：GitHub Actions `windows-latest` 运行器原生 `flutter build windows --release`（云主机不接触用户本地系统，也不依赖本地 Windows 环境），工作流见 `.github/workflows/build-windows.yml`
 
 ### 4.3 Linux（x86_64）
 
 | 角色 | deb | 免安装 tar.gz |
 | --- | --- | --- |
-| 服务端 | `et-mirror-server_1.1.0_amd64.deb` | `et-mirror-server-1.1.0-linux-x64.tar.gz` |
-| 客户端 | `et-mirror-client_1.1.0_amd64.deb` | `et-mirror-client-1.1.0-linux-x64.tar.gz` |
+| 服务端 | `et-mirror-server_1.1.1_amd64.deb` | `et-mirror-server-1.1.1-linux-x64.tar.gz` |
+| 客户端 | `et-mirror-client_1.1.1_amd64.deb` | `et-mirror-client-1.1.1-linux-x64.tar.gz` |
 
 ```bash
-sudo apt install ./et-mirror-server_1.1.0_amd64.deb
-sudo apt install ./et-mirror-client_1.1.0_amd64.deb
+sudo apt install ./et-mirror-server_1.1.1_amd64.deb
+sudo apt install ./et-mirror-client_1.1.1_amd64.deb
 ```
 
 - deb 安装到 `/opt/et-mirror/{server,client}/`，注册桌面菜单项（`ETOS Mirror 服务端/客户端`）与 hicolor 图标，创建 `/usr/bin/et-mirror-{server,client}` 符号链接
@@ -193,12 +197,12 @@ sudo apt install ./et-mirror-client_1.1.0_amd64.deb
 
 | 角色 | 文件 |
 | --- | --- |
-| 服务端 | `ET-Mirror-Server-1.1.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
-| 客户端 | `ET-Mirror-Client-1.1.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
+| 服务端 | `ET-Mirror-Server-1.1.1-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
+| 客户端 | `ET-Mirror-Client-1.1.1-{arm64-v8a,armeabi-v7a,x86_64}.apk` |
 
 - 推荐 `arm64-v8a`（64 位真机）；`armeabi-v7a` 给 32 位老机；`x86_64` 给模拟器；同一角色三选一
 - 两个 flavor 的 `applicationId` 不同（`com.et.etmirror.server` / `com.et.etmirror.client`），可同时安装
-- 版本：versionName `1.1.0`、versionCode `2002`
+- 版本：versionName `1.1.1`、versionCode `2003`
 - 签名：工程内 `android/keystore/etmirror-release.jks`（`android/key.properties`，仅作演示/自用发布签名，正式上架请替换为自己的 keystore；该密钥不提交到公开仓库）
 
 ---
@@ -228,26 +232,26 @@ bash packaging/linux/build_linux.sh all    # 产出 dist/linux/ 下 4 个包
 
 ### 5.3 Windows
 
-- 方式一（自动化，推荐）：GitHub 仓库 Actions → `Build Windows packages` → Run workflow，输入版本号 `1.1.0`；工作流在 `windows-latest` 上编译、打包并上传到 `server-v1.1.0` / `client-v1.1.0` Release
+- 方式一（自动化，推荐）：GitHub 仓库 Actions → `Build Windows packages` → Run workflow，输入版本号 `1.1.1`；工作流在 `windows-latest` 上编译、打包并上传到 `server-v1.1.1` / `client-v1.1.1` Release
 - 方式二（本机 Windows 10/11 x64，安装 Flutter 3.47.7 + VS 2022 C++ 桌面开发 + Inno Setup 6）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.1.0
-powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.1.0
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.1.1
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.1.1
 ```
 
 ### 5.4 macOS
 
 ```bash
-bash packaging/macos/build_dmg.sh server 1.1.0
-bash packaging/macos/build_dmg.sh client 1.1.0
+bash packaging/macos/build_dmg.sh server 1.1.1
+bash packaging/macos/build_dmg.sh client 1.1.1
 ```
 
 ### 5.5 测试与检查
 
 ```bash
 flutter analyze
-flutter test            # test/update_service_test.dart：版本比较、角色隔离、暂不更新、平台映射
+flutter test            # 15 个用例：更新服务、虚拟网卡过滤、360×800/320×640 窄屏布局
 ```
 
 ---
@@ -255,7 +259,7 @@ flutter test            # test/update_service_test.dart：版本比较、角色�
 ## 6. 已知限制与注意事项
 
 1. **macOS 首次录屏**：需到「系统设置 → 隐私与安全性 → 屏幕录制」授权后重启应用，否则捕获失败（应用内会有提示）。
-2. **Windows 防火墙**：首次运行会弹出 Windows 防火墙提示，请允许“专用网络”，否则局域网发现/信令可能被拦截。
+2. **Windows 防火墙**：服务端启动 1.2 秒后自动检查 `ETOS-Mirror-Server-TCP-45679` / `ETOS-Mirror-Server-UDP-45678` 入站规则；缺失时（首次启动）自动请求一次 UAC 提权添加，失败则首页显示警告卡与「一键放行端口」按钮。安装版在安装阶段即以管理员权限写入规则，卸载时移除。
 3. **Windows 真机验证边界**：Windows 安装包由 GitHub 官方 Windows 运行器原生构建并做“进程启动存活”冒烟测试；本云主机为 Linux，无法代替 Windows 真机验证界面与投屏，如遇问题请反馈。
 4. **Android 真机**：APK 已通过 aapt2/apksigner 校验包名、权限、签名与加固配置，未在实体手机上点测；模拟器/真机测试时请允许录屏、通知与相机（客户端）权限。
 5. **APK 签名**：内置演示签名密钥不随公开仓库分发；自行从源码构建如需一致签名请恢复自己的 keystore。
@@ -267,7 +271,7 @@ flutter test            # test/update_service_test.dart：版本比较、角色�
 ## 7. 验证记录（云主机，2027-01-01）
 
 - `flutter analyze`：No issues found
-- `flutter test`：5 个用例全部通过（版本比较、角色隔离、Releases 兜底、暂不更新、平台映射）
+- `flutter test`：15 个用例全部通过（更新服务 5 项、虚拟网卡识别 2 项、窄屏布局 8 项）
 - Linux 端（Xvfb 双显示，服务端 :77 / 客户端 :78）：UDP 发现 → 配对码 → 服务端确认 → offer/answer/ICE → 客户端渲染服务端真实画面 → 停止共享全链路通过
 - Windows 端：GitHub Actions `windows-latest` 构建通过并产出安装包/便携包（见 Actions 日志与 Release）
 - Android 端：3 ABI × 2 角色 release 加固 APK 构建通过并经 aapt2/apksigner 校验
@@ -275,6 +279,14 @@ flutter test            # test/update_service_test.dart：版本比较、角色�
 ---
 
 ## 8. 版本历史
+
+### v1.1.1（2027-01-01）
+- 修复：手机客户端点击附近设备后「连接超时」——服务端改为先绑定 WebSocket 45679 再启动 UDP 发现；客户端后台预热渲染器、连接失败自动重试一次、超时 6 秒并给出 ip:port 与防火墙排障提示；虚拟网卡/VPN 地址不再优先写入二维码；新增 Windows 防火墙规则自动检查与一键放行（安装版安装时写入规则）
+- 修复：服务端画面不实时/启动慢——启动即自动进入实时监控并持续捕获（无客户端也保持、所有客户端断开不停止），优化编码参数与降级策略以保帧率
+- 修复：服务端启动后仅后台运行——主窗口、任务栏、托盘提示、Android 常驻通知与系统任务均显示「实时监控中 / 已开始实时监控 · 正在同步投屏」，关闭窗口可最小化到托盘继续监控
+- 修复：手机窄屏界面错乱——客户端顶栏「刷新/扫码配对/设置」自动折行不裁切、播放页顶栏两行、服务端头部/状态/连接数/二维码自适应、底部按键提示省略号保护
+- 新增：服务端（手机发送信号）与客户端（屏幕接收信号）专属角色图标，覆盖 Android/Windows/Linux/托盘/应用内
+- 变更：版本号 1.1.1（Android versionCode 2003）；许可协议新增第 6 条：官方不对特定网络、防火墙、设备环境下的连通性、兼容性、实时性作保证，也不对因此造成的无法连接、延迟、中断或启动失败承担责任
 
 ### v1.1.0（2027-01-01）
 - 新增：服务端 / 客户端“检查更新”（角色隔离、暂不更新记忆、立即更新跳转 GitHub 仓库对应角色与平台下载）

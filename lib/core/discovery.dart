@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'local_info.dart';
 import 'protocol.dart';
 
 /// 计算局域网广播目标：
@@ -16,6 +17,8 @@ Future<List<InternetAddress>> broadcastTargets() async {
       includeLoopback: false,
     );
     for (final iface in ifaces) {
+      // 跳过 VMware / VirtualBox / WSL / Docker 等虚拟网卡的广播，减少无效探测
+      if (LocalInfo.isVirtualInterfaceName(iface.name)) continue;
       for (final addr in iface.addresses) {
         final ip = addr.address;
         if (addr.isLoopback) continue;
@@ -136,7 +139,8 @@ class DiscoveryScanner {
       },
       onError: (_) {},
     );
-    await _probe();
+    // 首轮探测异步发出：不阻塞 UI 首帧/扫描启动；局域网回包会通过监听器实时刷新
+    unawaited(_probe());
     _probeTimer = Timer.periodic(const Duration(seconds: 1), (_) => _probe());
     _expireTimer = Timer.periodic(const Duration(seconds: 1), (_) => _expire());
   }

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../app/role_icon.dart';
 import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
@@ -34,7 +35,15 @@ class ClientApp extends StatelessWidget {
 }
 
 class ClientPage extends ConsumerStatefulWidget {
-  const ClientPage({super.key});
+  const ClientPage({
+    super.key,
+    this.enableDesktopShell = true,
+    this.autoCheckUpdate = true,
+  });
+
+  /// 测试环境下可关闭窗口/托盘初始化与自动更新检查。
+  final bool enableDesktopShell;
+  final bool autoCheckUpdate;
 
   @override
   ConsumerState<ClientPage> createState() => _ClientPageState();
@@ -47,19 +56,25 @@ class _ClientPageState extends ConsumerState<ClientPage> {
   @override
   void initState() {
     super.initState();
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && widget.enableDesktopShell) {
       _shell = DesktopShell(
         title: AppInfo.windowTitle('client'),
         navigatorKey: clientNavigatorKey,
+        role: 'client',
       );
-      WidgetsBinding.instance.addPostFrameCallback((_) => _shell!.init());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _shell!.init();
+        _shell!.setStatus('等待连接');
+      });
     }
     // 启动后自动检查更新：只看客户端自己的版本，无更新/已跳过时不打扰
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future<void>.delayed(const Duration(seconds: 4), () {
-        if (mounted) unawaited(UpdateUi.autoCheck(context, role: 'client'));
+    if (widget.autoCheckUpdate) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        Future<void>.delayed(const Duration(seconds: 4), () {
+          if (mounted) unawaited(UpdateUi.autoCheck(context, role: 'client'));
+        });
       });
-    });
+    }
   }
 
   @override
@@ -72,6 +87,13 @@ class _ClientPageState extends ConsumerState<ClientPage> {
 
   FocusNode _focusFor(ServerInfo info) =>
       _roomFocus.putIfAbsent(info.id, () => FocusNode(debugLabel: 'room-${info.id}'));
+
+  String _shellStatus(ClientState s) {
+    if (s.streaming) return '实时投屏中';
+    if (s.busy) return s.phase == ClientPhase.pairing ? '等待服务端确认' : '正在连接';
+    if (s.phase == ClientPhase.failed) return '连接失败';
+    return '等待连接';
+  }
 
   void _handleBack() {
     final state = ref.read(clientControllerProvider);
@@ -241,6 +263,9 @@ class _ClientPageState extends ConsumerState<ClientPage> {
   Widget build(BuildContext context) {
     final state = ref.watch(clientControllerProvider);
     final controller = ref.read(clientControllerProvider.notifier);
+    ref.listen<ClientState>(clientControllerProvider, (_, next) {
+      _shell?.setStatus(_shellStatus(next));
+    });
 
     Widget body;
     if (state.streaming) {
@@ -284,28 +309,96 @@ class _ClientHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        const ByEtBadge(),
-        const SizedBox(width: 12),
-        Text(
-          title,
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-        ),
-        if (count != null) ...[
-          const SizedBox(width: 10),
-          Text(
-            '$count',
-            style: const TextStyle(
-              fontSize: 16,
-              color: EtColors.muted,
-              fontFeatures: [FontFeature.tabularFigures()],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 640;
+        final titleStyle =
+            const TextStyle(fontSize: 20, fontWeight: FontWeight.w700);
+        if (!compact) {
+          return Row(
+            children: [
+              const ByEtBadge(),
+              const SizedBox(width: 12),
+              const RoleIcon(role: 'client', size: 24),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        title,
+                        overflow: TextOverflow.ellipsis,
+                        style: titleStyle,
+                      ),
+                    ),
+                    if (count != null) ...[
+                      const SizedBox(width: 10),
+                      Text(
+                        '$count',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          color: EtColors.muted,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: trailing,
+              ),
+            ],
+          );
+        }
+        // 手机窄屏：第一行 品牌 + 角色图标 + 标题 + 数量；
+        // 功能按钮单独放第二行，使用紧凑尺寸并允许换行，不再被屏幕边缘裁切。
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const ByEtBadge(),
+                const SizedBox(width: 10),
+                const RoleIcon(role: 'client', size: 24),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle,
+                  ),
+                ),
+                if (count != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '$count',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      color: EtColors.muted,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ],
             ),
-          ),
-        ],
-        const Spacer(),
-        ...trailing,
-      ],
+            if (trailing.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: trailing,
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 }
@@ -346,18 +439,19 @@ class _DeviceListView extends StatelessWidget {
                   label: '刷新',
                   icon: Symbols.refresh_rounded,
                   onPressed: onRefresh,
+                  compact: true,
                 ),
-                const SizedBox(width: 10),
                 EtOutlinedButton(
                   label: '扫码配对',
                   icon: Symbols.qr_code_scanner_rounded,
                   onPressed: onScan,
+                  compact: true,
                 ),
-                const SizedBox(width: 10),
                 EtOutlinedButton(
                   label: '设置',
                   icon: Symbols.settings_rounded,
                   onPressed: onSettings,
+                  compact: true,
                 ),
               ],
             ),
@@ -395,11 +489,15 @@ class _DeviceListView extends StatelessWidget {
                                 Icon(Symbols.keyboard_double_arrow_down_rounded,
                                     size: 16, color: EtColors.muted),
                                 SizedBox(width: 6),
-                                Text(
-                                  '方向键选择 · OK 键连接 · 返回键退出',
-                                  style: TextStyle(
-                                    color: EtColors.muted,
-                                    fontSize: 12,
+                                Flexible(
+                                  child: Text(
+                                    '方向键选择 · OK 键连接 · 返回键退出',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: EtColors.muted,
+                                      fontSize: 12,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -510,16 +608,7 @@ class _RoomTileState extends State<_RoomTile> {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
             child: Row(
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: const BoxDecoration(
-                    color: EtColors.primarySoft,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Symbols.cast_rounded,
-                      size: 22, color: EtColors.primary),
-                ),
+                const RoleIcon(role: 'server', size: 40),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -755,39 +844,97 @@ class _PlayerView extends ConsumerWidget {
                   colors: [Color(0xCC000000), Color(0x00000000)],
                 ),
               ),
-              child: Row(
-                children: [
-                  const ByEtBadge(),
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: Text(
-                      state.roomName ?? '',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 560;
+                  final title = state.roomName ?? '';
+                  final statsText = statsParts.join(' · ');
+                  if (!compact) {
+                    return Row(
+                      children: [
+                        const ByEtBadge(),
+                        const SizedBox(width: 12),
+                        const RoleIcon(role: 'server', size: 22),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            title,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        if (statsParts.isNotEmpty) ...[
+                          Text(
+                            statsText,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: EtColors.muted,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                        ],
+                        EtDangerButton(
+                          label: '断开',
+                          icon: Symbols.link_off_rounded,
+                          onPressed: () => controller.disconnect(),
+                        ),
+                      ],
+                    );
+                  }
+                  // 手机窄屏：房间名/实时统计放两行，断开按钮使用紧凑尺寸，避免溢出。
+                  return Row(
+                    children: [
+                      const ByEtBadge(),
+                      const SizedBox(width: 10),
+                      const RoleIcon(role: 'server', size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                            if (statsParts.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                statsText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: EtColors.muted,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (statsParts.isNotEmpty) ...[
-                    Text(
-                      statsParts.join(' · '),
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: EtColors.muted,
-                        fontFeatures: [FontFeature.tabularFigures()],
+                      const SizedBox(width: 8),
+                      EtDangerButton(
+                        label: '断开',
+                        icon: Symbols.link_off_rounded,
+                        compact: true,
+                        onPressed: () => controller.disconnect(),
                       ),
-                    ),
-                    const SizedBox(width: 14),
-                  ],
-                  EtDangerButton(
-                    label: '断开',
-                    icon: Symbols.link_off_rounded,
-                    onPressed: () => controller.disconnect(),
-                  ),
-                ],
+                    ],
+                  );
+                },
               ),
             ),
           ),

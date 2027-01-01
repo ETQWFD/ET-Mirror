@@ -12,8 +12,9 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 
-/// 屏幕共享前台服务：常驻通知标题固定为 OK。
-/// 通知栏“关闭”按钮不直接停止服务，而是打开 CloseConfirmActivity 做二次确认。
+/// 屏幕共享前台服务：服务端启动并开始捕获后常驻通知栏与系统任务管理器，
+/// 持续显示“已开始实时监控”。点击通知回到应用；通知栏“停止监控”按钮
+/// 不直接停止服务，而是打开 CloseConfirmActivity 做二次确认。
 class ScreenShareService : Service() {
 
     companion object {
@@ -35,7 +36,7 @@ class ScreenShareService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "ETOS 投屏共享",
+                "ETOS 实时监控",
                 NotificationManager.IMPORTANCE_LOW
             )
             channel.setShowBadge(false)
@@ -62,13 +63,29 @@ class ScreenShareService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        // 点击通知回到服务端主界面（任务栏/最近任务中保持可见）
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("OK")
-            .setContentText("正在共享屏幕")
+            .setContentTitle("ETOS Mirror 服务端")
+            .setContentText("已开始实时监控 · 正在同步投屏")
+            .setSubText("实时监控中")
             .setSmallIcon(R.drawable.ic_et_notify)
+            .setContentIntent(openPendingIntent)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(R.drawable.ic_et_close, "关闭", closePendingIntent)
+            .addAction(R.drawable.ic_et_close, "停止监控", closePendingIntent)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

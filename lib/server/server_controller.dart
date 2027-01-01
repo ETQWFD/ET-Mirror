@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' show Helper;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -10,6 +11,7 @@ import '../core/local_info.dart';
 import '../core/protocol.dart';
 import 'mirror_server.dart';
 import 'native_service.dart';
+import 'windows_firewall.dart';
 
 /// 等待服务端用户确认的配对请求。
 class PairPrompt {
@@ -41,6 +43,7 @@ class ServerState {
     this.error,
     this.notice,
     this.prompt,
+    this.firewallBlocked = false,
   });
 
   factory ServerState.initial() => const ServerState(
@@ -68,9 +71,12 @@ class ServerState {
   final String? notice;
   final PairPrompt? prompt;
 
+  /// Windows 防火墙缺少入站放行规则（或添加失败），客户端会被拦截导致连接超时。
+  final bool firewallBlocked;
+
   bool get isSharing => phase == ServerPhase.sharing;
   bool get isStarting => phase == ServerPhase.starting;
-  bool get ready => id.isNotEmpty;
+  bool get ready => id.isNotEmpty && localIp != '0.0.0.0';
 
   ServerState copyWith({
     String? id,
@@ -85,6 +91,7 @@ class ServerState {
     Object? error = _unset,
     Object? notice = _unset,
     Object? prompt = _unset,
+    bool? firewallBlocked,
   }) {
     return ServerState(
       id: id ?? this.id,
@@ -99,6 +106,7 @@ class ServerState {
       error: identical(error, _unset) ? this.error : error as String?,
       notice: identical(notice, _unset) ? this.notice : notice as String?,
       prompt: identical(prompt, _unset) ? this.prompt : prompt as PairPrompt?,
+      firewallBlocked: firewallBlocked ?? this.firewallBlocked,
     );
   }
 }
@@ -110,14 +118,17 @@ class ServerController extends Notifier<ServerState> {
   MirrorServer? _server;
   SharedPreferences? _prefs;
   bool _booted = false;
+  bool _disposed = false;
 
   @override
   ServerState build() {
+    _disposed = false;
     ref.onDispose(() {
+      _disposed = true;
       _server?.dispose();
       _server = null;
     });
-    // 异步初始化：启动 UDP 发现与 WebSocket 信令
+    // 异步初始化：启动 WebSocket 信令与 UDP 发现
     Future.microtask(_bootstrap);
     return ServerState.initial();
   }
@@ -128,44 +139,87 @@ class ServerController extends Notifier<ServerState> {
 
     NativeService.instance.init();
     NativeService.instance.onStoppedByNotification = () {
-      // 用户在通知栏“关闭”并在二次确认框确认：结束共享并回到待机
+      // 用户在通知栏点“停止监控”并在二次确认框确认：结束监控并回到待机
       unawaited(stopSharing());
     };
 
-    final prefs = await SharedPreferences.getInstance();
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      prefs = null;
+    }
     _prefs = prefs;
-    var id = prefs.getString('server_id') ?? '';
+    var id = prefs?.getString('server_id') ?? '';
     if (id.isEmpty) {
       id = const Uuid().v4();
-      await prefs.setString('server_id', id);
+      unawaited(prefs?.setString('server_id', id).then((_) {}, onError: (_) {}));
     }
-    final roomName = prefs.getString('room_name') ?? 'ETOS Mirror';
-    final ip = await LocalInfo.primaryIp();
+    final roomName = prefs?.getString('room_name') ?? 'ETOS Mirror';
+
     final server = MirrorServer(id: id, roomName: roomName);
     _server = server;
     server.onChanged = _sync;
     server.onConfirmPair = _confirmPair;
-    server.onNotice = (msg) => state = state.copyWith(notice: msg);
+    server.onNotice = (msg) {
+      if (!_disposed) state = state.copyWith(notice: msg);
+    };
     server.onBeforeCapture = () async {
+      if (!kIsWeb && Platform.isAndroid) {
+        // Android 14+ 要求：先拿到 MediaProjection 授权，再启动 mediaProjection
+        // 类型前台服务，最后才调用 getDisplayMedia（flutter_webrtc 会复用刚才的授权）。
+        var granted = false;
+        try {
+          granted = await Helper.requestCapturePermission(fullScreenOnly: true);
+        } catch (_) {
+          granted = false;
+        }
+        if (!granted) {
+          if (!_disposed) {
+            state = state.copyWith(
+              notice: '未授权屏幕录制，实时监控未启动；点击“开始监控”可重新授权',
+            );
+          }
+          return false;
+        }
+      }
       await NativeService.instance.startService();
+      return true;
     };
     server.onAfterCaptureStopped = () async {
       await NativeService.instance.stopService();
     };
 
+    // 网络地址查询与服务端监听并行，减少启动等待。
+    final ipFuture = LocalInfo.primaryIp();
+    await server.start();
+    final ip = await ipFuture;
+    if (_disposed) return;
     state = state.copyWith(
       id: id,
       roomName: roomName,
       localIp: ip,
       pairCode: server.pairCode,
     );
-    await server.start();
     _sync();
+
+    // 启动后自动进入“实时监控”：无需等待客户端连接即开始捕获屏幕。
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      if (_disposed || _server == null) return;
+      unawaited(startMonitoring());
+    });
+
+    if (Platform.isWindows) {
+      Future<void>.delayed(const Duration(milliseconds: 1200), () {
+        if (_disposed) return;
+        unawaited(_checkWindowsFirewall(promptOnce: true));
+      });
+    }
   }
 
   void _sync() {
     final server = _server;
-    if (server == null) return;
+    if (server == null || _disposed) return;
     state = state.copyWith(
       pairCode: server.pairCode,
       phase: server.phase,
@@ -211,7 +265,15 @@ class ServerController extends Notifier<ServerState> {
     await _prefs?.setString('room_name', trimmed);
   }
 
-  /// 停止共享：断开全部客户端并回到待机界面。
+  /// 开始实时监控（启动屏幕捕获并持续共享，可被客户端直接复用）。
+  Future<void> startMonitoring() async {
+    final server = _server;
+    if (server == null) return;
+    await server.startMonitoring();
+    _sync();
+  }
+
+  /// 停止共享：断开全部客户端、结束屏幕捕获并回到待机界面。
   Future<void> stopSharing() async {
     final prompt = state.prompt;
     if (prompt != null) {
@@ -224,6 +286,46 @@ class ServerController extends Notifier<ServerState> {
 
   void clearNotice() {
     state = state.copyWith(notice: null);
+  }
+
+  // ---------- Windows 防火墙 ----------
+
+  Future<void> _checkWindowsFirewall({bool promptOnce = false}) async {
+    if (!WindowsFirewall.isSupported) return;
+    var allOk = await WindowsFirewall.rulesPresent();
+    if (!allOk) {
+      // 有管理员权限时静默添加；否则尝试一次 UAC 提权（仅首次启动自动弹）。
+      allOk = await WindowsFirewall.tryAddRules();
+    }
+    final tcpOk = allOk || await WindowsFirewall.tcpRulePresent();
+    if (!_disposed) state = state.copyWith(firewallBlocked: !tcpOk);
+    if (tcpOk) return;
+    final asked = _prefs?.getBool('win_firewall_prompted') ?? false;
+    if (promptOnce && !asked) {
+      unawaited(_prefs?.setBool('win_firewall_prompted', true).then((_) {}, onError: (_) {}));
+      await fixWindowsFirewall();
+    }
+  }
+
+  /// 用户点击“一键放行”：通过 UAC 提权添加 Windows 防火墙入站规则。
+  Future<void> fixWindowsFirewall() async {
+    if (!WindowsFirewall.isSupported) return;
+    state = state.copyWith(
+      notice: '正在请求管理员权限放行 Windows 防火墙端口 ${WindowsFirewall.tcpPort}…',
+    );
+    final ok = await WindowsFirewall.requestElevatedFix();
+    if (_disposed) return;
+    if (ok) {
+      state = state.copyWith(
+        firewallBlocked: false,
+        notice: '已放行 Windows 防火墙 TCP ${WindowsFirewall.tcpPort}，客户端可以正常连接',
+      );
+    } else {
+      state = state.copyWith(
+        firewallBlocked: true,
+        notice: '未完成防火墙放行：请在弹出的系统提示中点击“是”，或以管理员身份运行服务端',
+      );
+    }
   }
 
   /// Android 端：当前是否已忽略电池优化。

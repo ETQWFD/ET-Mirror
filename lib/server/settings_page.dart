@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../app/license_page.dart';
+import '../app/role_icon.dart';
 import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
@@ -216,11 +217,7 @@ class _ServerSettingsPageState extends ConsumerState<ServerSettingsPage>
                           title: '关于',
                           child: Row(
                             children: [
-                              const Icon(
-                                Symbols.cast_rounded,
-                                size: 34,
-                                color: EtColors.primary,
-                              ),
+                              const RoleIcon(role: 'server', size: 36),
                               const SizedBox(width: 14),
                               const Expanded(
                                 child: Column(

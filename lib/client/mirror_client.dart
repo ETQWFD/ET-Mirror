@@ -22,6 +22,7 @@ class VideoStats {
 class MirrorClient {
   final RTCVideoRenderer renderer = RTCVideoRenderer();
   bool _rendererReady = false;
+  Future<void>? _rendererInit;
 
   WebSocket? _ws;
   RTCPeerConnection? _pc;
@@ -43,6 +44,48 @@ class MirrorClient {
     onStateChanged?.call(next, message);
   }
 
+  /// 预初始化原生 WebRTC 渲染器：应用启动后在后台提前完成，
+  /// 用户点击设备时可以立刻发起 WebSocket 连接，不再被渲染器初始化拖慢。
+  Future<void> prepare() async {
+    if (_rendererReady) return;
+    final existing = _rendererInit;
+    if (existing != null) {
+      try {
+        await existing;
+        return;
+      } catch (_) {
+        _rendererInit = null;
+        rethrow;
+      }
+    }
+    final future = _initRenderer();
+    _rendererInit = future;
+    try {
+      await future;
+    } catch (_) {
+      _rendererInit = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _initRenderer() async {
+    await renderer.initialize();
+    _rendererReady = true;
+  }
+
+  /// 建立到服务端的 WebSocket 连接；服务端刚启动或网络短暂抖动导致的
+  /// “连接被拒绝”会自动重试一次，避免用户手动返回重来。
+  Future<WebSocket> _openSocket(ServerInfo info) async {
+    Future<WebSocket> once() => WebSocket.connect('ws://${info.ip}:${info.wsPort}')
+        .timeout(const Duration(seconds: 6));
+    try {
+      return await once();
+    } on SocketException {
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      return await once();
+    }
+  }
+
   /// 连接并配对。[info] 来自局域网扫描或扫码结果。
   Future<void> connect(
     ServerInfo info,
@@ -52,13 +95,14 @@ class MirrorClient {
     await disconnect(silent: true);
     final session = ++_session;
     _setPhase(ClientPhase.connecting, null);
+    final endpoint = '${info.ip}:${info.wsPort}';
     try {
-      if (!_rendererReady) {
-        await renderer.initialize();
-        _rendererReady = true;
-      }
-      final ws = await WebSocket.connect('ws://${info.ip}:${info.wsPort}')
-          .timeout(const Duration(seconds: 5));
+      // 渲染器初始化与 WebSocket 建连并行，显著缩短点击后的等待时间。
+      final wsFuture = _openSocket(info);
+      // 渲染器初始化失败不应阻止先完成握手；这里吞掉错误，onTrack 前会再次准备
+      final renderFuture = prepare().then<void>((_) {}, onError: (_) {});
+      final ws = await wsFuture;
+      await renderFuture;
       if (session != _session) {
         await ws.close();
         return;
@@ -78,11 +122,21 @@ class MirrorClient {
         cancelOnError: true,
       );
     } on SocketException {
-      if (session == _session) _fail('无法连接服务端', hard: true);
+      if (session == _session) {
+        _fail(
+          '无法连接服务端（$endpoint）\n请确认服务端已启动、处于同一局域网，并在服务端放行防火墙端口',
+          hard: true,
+        );
+      }
     } on TimeoutException {
-      if (session == _session) _fail('连接超时', hard: true);
+      if (session == _session) {
+        _fail(
+          '连接超时（$endpoint）\n请确认服务端已启动，并在服务端 Windows 防火墙放行 TCP ${info.wsPort} 端口',
+          hard: true,
+        );
+      }
     } catch (_) {
-      if (session == _session) _fail('连接失败', hard: true);
+      if (session == _session) _fail('连接失败（$endpoint）', hard: true);
     }
   }
 
@@ -124,6 +178,10 @@ class MirrorClient {
 
   Future<void> _createPeer(int session) async {
     if (_pc != null) return;
+    try {
+      await prepare();
+    } catch (_) {}
+    if (session != _session) return;
     final pc = await createPeerConnection({
       // 局域网直连：不配置 STUN/TURN，只使用 host candidate
       'iceServers': <dynamic>[],

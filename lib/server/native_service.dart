@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Android 原生能力桥：
-/// - 前台服务（常驻通知，标题固定为 OK，通知栏“关闭”按钮走二次确认）
+/// - 前台服务（常驻通知“已开始实时监控”，通知栏“停止监控”按钮走二次确认）
 /// - 电池优化白名单、自启动白名单的 Intent 跳转
 ///
 /// 桌面端所有方法均为空实现。

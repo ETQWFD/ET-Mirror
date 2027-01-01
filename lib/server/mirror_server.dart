@@ -27,6 +27,9 @@ class PeerSession {
 /// 服务端核心：UDP 发现 + WebSocket 信令 + WebRTC 推流。
 ///
 /// 媒体源在本端，因此由服务端 createOffer，客户端只回 answer。
+///
+/// 启动后会保持“实时监控”状态：即使当前没有观看端，也会持续捕获屏幕，
+/// 有新客户端配对时直接复用已就绪的捕获流，首帧无需再等待录屏授权/初始化。
 class MirrorServer {
   MirrorServer({
     required this.id,
@@ -46,6 +49,8 @@ class MirrorServer {
   SignalingServer? _signaling;
   DiscoveryResponder? _discovery;
   MediaStream? _screenStream;
+  Future<MediaStream?>? _captureInFlight;
+  int _captureEpoch = 0;
   final Map<String, PeerSession> _peers = {};
 
   /// 外部注入：收到配对请求时弹确认框，返回 true 才放行。
@@ -57,8 +62,9 @@ class MirrorServer {
   /// 提示信息（例如 macOS 需要去系统设置授权屏幕录制）。
   void Function(String message)? onNotice;
 
-  /// 开始屏幕捕获前的钩子（Android 端用于启动前台服务）。
-  Future<void> Function()? onBeforeCapture;
+  /// 开始屏幕捕获前的钩子（Android 端用于先申请录屏授权、再启动前台服务）。
+  /// 返回 false 表示用户拒绝授权或前置条件不满足，本次不启动捕获。
+  Future<bool> Function()? onBeforeCapture;
 
   /// 停止屏幕捕获后的钩子（Android 端用于关闭前台服务）。
   Future<void> Function()? onAfterCaptureStopped;
@@ -72,20 +78,8 @@ class MirrorServer {
   void _notify() => onChanged?.call();
 
   Future<void> start() async {
-    // 1. 启动 UDP 发现监听
-    final discovery = DiscoveryResponder(
-      id: id,
-      name: () => roomName,
-      wsPort: wsPort,
-    );
-    try {
-      await discovery.start();
-    } catch (_) {
-      lastError = 'UDP 端口 ${EtPorts.discovery} 被占用';
-    }
-    _discovery = discovery;
-
-    // 2. 启动 WebSocket 信令服务
+    // 1. 先启动 WebSocket 信令监听：确保客户端“发现即可连接”，
+    //    避免 UDP 发现先应答、信令端口尚未 bind 导致的连接被拒绝/超时窗口。
     final signaling = SignalingServer()
       ..onPair = _handlePair
       ..onAnswer = _handleAnswer
@@ -95,8 +89,23 @@ class MirrorServer {
       await signaling.start(wsPort);
     } catch (_) {
       lastError = '信令端口 $wsPort 被占用';
+      _notify();
+      return;
     }
     _signaling = signaling;
+
+    // 2. 信令就绪后再启动 UDP 发现监听。
+    final discovery = DiscoveryResponder(
+      id: id,
+      name: () => roomName,
+      wsPort: wsPort,
+    );
+    try {
+      await discovery.start();
+      _discovery = discovery;
+    } catch (_) {
+      lastError ??= 'UDP 端口 ${EtPorts.discovery} 被占用';
+    }
     _notify();
   }
 
@@ -110,6 +119,16 @@ class MirrorServer {
     if (trimmed.isEmpty) return;
     roomName = trimmed;
     _notify();
+  }
+
+  /// 开始/恢复实时监控：启动屏幕捕获并保持共享流。
+  ///
+  /// 服务端启动后自动调用；即使没有客户端连接也会持续捕获，客户端配对成功后
+  /// 可直接复用该流推流，实现“启动即开始实时监控/同步投屏”。
+  Future<bool> startMonitoring() async {
+    if (phase == ServerPhase.sharing && _screenStream != null) return true;
+    final stream = await _ensureScreenStream();
+    return stream != null;
   }
 
   Future<void> _handlePair(
@@ -133,6 +152,7 @@ class MirrorServer {
     final session = PeerSession(conn: conn);
     _peers[conn.id] = session;
     try {
+      // 自动监控已启动时直接复用现有流；若启动时未授权，这里会再次尝试。
       final stream = await _ensureScreenStream();
       if (stream == null) {
         _peers.remove(conn.id);
@@ -147,9 +167,7 @@ class MirrorServer {
       });
       session.pc = pc;
       _bindPeerEvents(session, pc);
-      for (final track in stream.getTracks()) {
-        await pc.addTrack(track, stream);
-      }
+      await _attachStream(pc, stream);
       final offer = await pc.createOffer({
         'offerToReceiveAudio': false,
         'offerToReceiveVideo': false,
@@ -168,42 +186,140 @@ class MirrorServer {
     }
   }
 
+  /// 把屏幕轨道加到 PeerConnection，并显式配置发送端编码参数：
+  /// - 帧率上限 30fps、码率上限 6Mbps、最低 512kbps，避免画面被压到极低帧率；
+  /// - 降级策略 maintain-framerate：网络抖动时优先保持帧率（实时性），
+  ///   必要时降低分辨率而不是把画面卡住。
+  Future<void> _attachStream(RTCPeerConnection pc, MediaStream stream) async {
+    var added = false;
+    final videos = stream.getVideoTracks();
+    if (videos.isNotEmpty) {
+      try {
+        await pc.addTransceiver(
+          track: videos.first,
+          init: RTCRtpTransceiverInit(
+            direction: TransceiverDirection.SendOnly,
+            streams: <MediaStream>[stream],
+            sendEncodings: <RTCRtpEncoding>[
+              RTCRtpEncoding(
+                maxFramerate: 30,
+                maxBitrate: 6 * 1024 * 1024,
+                minBitrate: 512 * 1024,
+                priority: RTCPriorityType.high,
+                networkPriority: RTCPriorityType.high,
+              ),
+            ],
+          ),
+        );
+        added = true;
+      } catch (_) {
+        added = false;
+      }
+    }
+    if (!added) {
+      for (final track in stream.getTracks()) {
+        await pc.addTrack(track, stream);
+      }
+    }
+    try {
+      for (final sender in await pc.getSenders()) {
+        final params = sender.parameters;
+        final encodings = params.encodings;
+        if (encodings == null || encodings.isEmpty) continue;
+        final e = encodings.first;
+        e.maxFramerate ??= 30;
+        e.maxBitrate ??= 6 * 1024 * 1024;
+        e.minBitrate ??= 512 * 1024;
+        e.priority = RTCPriorityType.high;
+        params.degradationPreference =
+            RTCDegradationPreference.MAINTAIN_FRAMERATE;
+        await sender.setParameters(params);
+      }
+    } catch (_) {
+      // 某些平台/编码器不支持动态 setParameters，忽略并沿用默认自适应。
+    }
+  }
+
   /// 获取屏幕流：桌面端走 getDisplayMedia（捕获主屏），
   /// Android 端由 flutter_webrtc 调起 MediaProjection 录屏授权。
-  Future<MediaStream?> _ensureScreenStream() async {
+  Future<MediaStream?> _ensureScreenStream() {
     if (_screenStream != null && phase == ServerPhase.sharing) {
-      return _screenStream;
+      return Future<MediaStream?>.value(_screenStream);
     }
+    final inFlight = _captureInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _doEnsureScreenStream();
+    _captureInFlight = future;
+    future.whenComplete(() {
+      if (identical(_captureInFlight, future)) _captureInFlight = null;
+    });
+    return future;
+  }
+
+  Future<MediaStream?> _doEnsureScreenStream() async {
+    final epoch = ++_captureEpoch;
     phase = ServerPhase.starting;
     lastError = null;
     _notify();
     try {
-      await onBeforeCapture?.call();
+      final hook = onBeforeCapture;
+      if (hook != null) {
+        final ok = await hook();
+        if (epoch != _captureEpoch) return null;
+        if (!ok) {
+          phase = ServerPhase.standby;
+          _notify();
+          return null;
+        }
+      }
       final stream = await navigator.mediaDevices.getDisplayMedia({
         'video': {
           'mandatory': {'frameRate': 30},
+          // 桌面端把鼠标指针合成进画面，远程观看/操作演示更直观
+          'cursor': 'always',
         },
         'audio': false,
       });
+      if (epoch != _captureEpoch) {
+        await _disposeStream(stream);
+        return null;
+      }
       if (stream.getVideoTracks().isEmpty) {
+        await _disposeStream(stream);
         phase = ServerPhase.standby;
         lastError = '未获取到屏幕画面';
         await onAfterCaptureStopped?.call();
         _notify();
         return null;
       }
+      final videoTrack = stream.getVideoTracks().first;
+      try {
+        videoTrack.enabled = true;
+      } catch (_) {}
+      // 用户在系统录屏状态栏里点“停止共享”时同步回待机状态。
+      videoTrack.onEnded = () {
+        if (identical(_screenStream, stream)) {
+          _screenStream = null;
+          phase = ServerPhase.standby;
+          lastError = '屏幕捕获已结束';
+          unawaited(_disposeStream(stream));
+          unawaited(onAfterCaptureStopped?.call());
+          _notify();
+        }
+      };
       _screenStream = stream;
       phase = ServerPhase.sharing;
       _notify();
       return stream;
     } catch (e) {
+      if (epoch != _captureEpoch) return null;
       phase = ServerPhase.standby;
       lastError = '无法捕获屏幕';
       await onAfterCaptureStopped?.call();
       onNotice?.call(
         Platform.isMacOS
             ? '请到 系统设置 的 隐私与安全性 中开启 屏幕录制 权限'
-            : '屏幕捕获未授权或失败',
+            : '屏幕捕获未授权或失败，请点击“开始监控”重新授权',
       );
       _notify();
       return null;
@@ -285,16 +401,14 @@ class MirrorServer {
       await session.pc?.close();
     } catch (_) {}
     await session.conn.close();
-    if (_peers.isEmpty && phase == ServerPhase.sharing) {
-      // 所有观看端都已断开：自动结束共享，回到待机
-      await _stopCapture();
-      phase = ServerPhase.standby;
-    }
+    // 所有观看端断开后仍保持实时监控/捕获流，等待下一个客户端直接接入；
+    // 只有用户主动点击“停止监控”才会结束捕获。
     _notify();
   }
 
   /// 停止共享：断开全部客户端、释放屏幕轨道，回到待机界面。
   Future<void> stopSharing() async {
+    _captureEpoch++;
     final peers = _peers.values.toList();
     _peers.clear();
     for (final p in peers) {
@@ -312,16 +426,23 @@ class MirrorServer {
     final stream = _screenStream;
     _screenStream = null;
     if (stream != null) {
-      for (final track in stream.getTracks()) {
-        try {
-          await track.stop();
-        } catch (_) {}
-      }
-      try {
-        await stream.dispose();
-      } catch (_) {}
+      await _disposeStream(stream);
     }
     await onAfterCaptureStopped?.call();
+  }
+
+  Future<void> _disposeStream(MediaStream stream) async {
+    for (final track in stream.getTracks()) {
+      try {
+        track.onEnded = null;
+      } catch (_) {}
+      try {
+        await track.stop();
+      } catch (_) {}
+    }
+    try {
+      await stream.dispose();
+    } catch (_) {}
   }
 
   Future<void> dispose() async {

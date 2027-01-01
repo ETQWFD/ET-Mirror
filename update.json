@@ -1,34 +1,34 @@
 {
   "schema": 1,
-  "updated_at": "2027-01-01T03:30:00Z",
+  "updated_at": "2027-01-01T08:00:00Z",
   "repo": "https://github.com/ETQWFD/ET-Mirror",
   "latest": {
     "server": {
-      "version": "1.1.0",
-      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.1.0",
-      "notes": "1. 新增“检查更新”：仅检查并更新服务端自身版本，支持“暂不更新”或“立即更新”跳转官方 GitHub 仓库。\n2. 界面品牌与关于页升级为 ETOS，版权声明中文化。\n3. 新增中文《ET Mirror 软件许可协议与免责声明》。\n4. 修复已知问题，版本号升级至 1.1.0。",
+      "version": "1.1.1",
+      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.1.1",
+      "notes": "1. 修复手机客户端连接局域网服务端超时：服务端先监听信令再广播发现；新增 Windows 防火墙规则自动检查与一键放行。\n2. 服务端启动即自动进入实时监控并持续捕获屏幕，主窗口/任务栏/托盘/Android 通知显示“实时监控中”。\n3. 优化画面实时性与启动速度，编码优先保帧率（30fps/6Mbps）。\n4. 修复手机窄屏界面错乱；启用服务端专属图标（手机发送信号）。\n5. 许可协议新增免责条款；版本升级至 1.1.1。",
       "downloads": {
-        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.0/ET-Mirror-Server-1.1.0-arm64-v8a.apk",
-        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.0/ET-Mirror-Server-1.1.0-armeabi-v7a.apk",
-        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.0/ET-Mirror-Server-1.1.0-x86_64.apk",
-        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.0/ET-Mirror-Server-Setup-1.1.0-x64.exe",
-        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.0/ET-Mirror-Server-1.1.0-windows-x64-portable.zip",
-        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.0/et-mirror-server-1.1.0-linux-x64.tar.gz",
-        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.0/et-mirror-server_1.1.0_amd64.deb"
+        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.1/ET-Mirror-Server-1.1.1-arm64-v8a.apk",
+        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.1/ET-Mirror-Server-1.1.1-armeabi-v7a.apk",
+        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.1/ET-Mirror-Server-1.1.1-x86_64.apk",
+        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.1/ET-Mirror-Server-Setup-1.1.1-x64.exe",
+        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.1/ET-Mirror-Server-1.1.1-windows-x64-portable.zip",
+        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.1/et-mirror-server-1.1.1-linux-x64.tar.gz",
+        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.1.1/et-mirror-server_1.1.1_amd64.deb"
       }
     },
     "client": {
-      "version": "1.1.0",
-      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.1.0",
-      "notes": "1. 新增“设置”页面与“检查更新”：仅检查并更新客户端自身版本，支持“暂不更新”或“立即更新”跳转官方 GitHub 仓库。\n2. 界面品牌与关于页升级为 ETOS，版权声明中文化。\n3. 新增中文《ET Mirror 软件许可协议与免责声明》。\n4. 修复已知问题，版本号升级至 1.1.0。",
+      "version": "1.1.1",
+      "release_url": "https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.1.1",
+      "notes": "1. 修复点击附近设备后“连接超时”：后台预热渲染器、连接自动重试、超时 6 秒并给出 ip:port 与防火墙排障提示。\n2. 过滤虚拟网卡/VPN 地址，附近设备列表更准确。\n3. 修复手机窄屏界面错乱（顶栏不再裁切“设置”、播放页顶栏两行自适应）。\n4. 启用客户端专属图标（屏幕接收信号）。\n5. 许可协议新增免责条款；版本升级至 1.1.1。",
       "downloads": {
-        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.0/ET-Mirror-Client-1.1.0-arm64-v8a.apk",
-        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.0/ET-Mirror-Client-1.1.0-armeabi-v7a.apk",
-        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.0/ET-Mirror-Client-1.1.0-x86_64.apk",
-        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.0/ET-Mirror-Client-Setup-1.1.0-x64.exe",
-        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.0/ET-Mirror-Client-1.1.0-windows-x64-portable.zip",
-        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.0/et-mirror-client-1.1.0-linux-x64.tar.gz",
-        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.0/et-mirror-client_1.1.0_amd64.deb"
+        "android-arm64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.1/ET-Mirror-Client-1.1.1-arm64-v8a.apk",
+        "android-armv7": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.1/ET-Mirror-Client-1.1.1-armeabi-v7a.apk",
+        "android-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.1/ET-Mirror-Client-1.1.1-x86_64.apk",
+        "windows-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.1/ET-Mirror-Client-Setup-1.1.1-x64.exe",
+        "windows-x64-portable": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.1/ET-Mirror-Client-1.1.1-windows-x64-portable.zip",
+        "linux-x64": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.1/et-mirror-client-1.1.1-linux-x64.tar.gz",
+        "linux-x64-deb": "https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.1.1/et-mirror-client_1.1.1_amd64.deb"
       }
     }
   }

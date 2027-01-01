@@ -86,6 +86,8 @@ class ClientController extends Notifier<ClientState> {
     _booted = true;
     _client.onStateChanged = _onClientState;
     _scanner.onChanged = _onServersChanged;
+    // 后台预热原生 WebRTC 渲染器，同时启动局域网扫描，二者互不阻塞。
+    unawaited(_client.prepare().then<void>((_) {}, onError: (_) {}));
     try {
       await _scanner.start();
     } catch (_) {

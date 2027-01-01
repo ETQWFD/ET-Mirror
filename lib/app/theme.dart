@@ -201,6 +201,7 @@ class EtOutlinedButton extends StatelessWidget {
     this.icon,
     this.foreground,
     this.borderColor,
+    this.compact = false,
   });
 
   final String label;
@@ -208,6 +209,9 @@ class EtOutlinedButton extends StatelessWidget {
   final IconData? icon;
   final Color? foreground;
   final Color? borderColor;
+
+  /// 手机窄屏顶部工具栏使用紧凑尺寸，保证多个按钮能排在同一行而不被裁切。
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -217,19 +221,26 @@ class EtOutlinedButton extends StatelessWidget {
       style: OutlinedButton.styleFrom(
         foregroundColor: fg,
         side: BorderSide(color: borderColor ?? EtColors.border),
-        minimumSize: const Size(96, 44),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        minimumSize: compact ? const Size(0, 38) : const Size(96, 44),
+        padding: compact
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 7)
+            : const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        visualDensity: compact ? VisualDensity.compact : null,
+        tapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(EtDims.radius),
         ),
-        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        textStyle: TextStyle(
+          fontSize: compact ? 14 : 15,
+          fontWeight: FontWeight.w600,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 20),
-            const SizedBox(width: 8),
+            Icon(icon, size: compact ? 18 : 20),
+            SizedBox(width: compact ? 6 : 8),
           ],
           Text(label),
         ],
@@ -245,11 +256,13 @@ class EtDangerButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.icon,
+    this.compact = false,
   });
 
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -258,8 +271,12 @@ class EtDangerButton extends StatelessWidget {
       style: FilledButton.styleFrom(
         backgroundColor: EtColors.danger,
         foregroundColor: Colors.white,
-        minimumSize: const Size(96, 44),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        minimumSize: compact ? const Size(0, 38) : const Size(96, 44),
+        padding: compact
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 7)
+            : const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        visualDensity: compact ? VisualDensity.compact : null,
+        tapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(EtDims.radius),
         ),
@@ -269,8 +286,8 @@ class EtDangerButton extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 20),
-            const SizedBox(width: 8),
+            Icon(icon, size: compact ? 18 : 20),
+            SizedBox(width: compact ? 6 : 8),
           ],
           Text(label),
         ],
@@ -297,7 +314,14 @@ class StatusDot extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 8),
-        Text(label, style: const TextStyle(fontSize: 14, color: EtColors.text)),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 14, color: EtColors.text),
+          ),
+        ),
       ],
     );
   }

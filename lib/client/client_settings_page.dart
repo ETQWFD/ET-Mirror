@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../app/license_page.dart';
+import '../app/role_icon.dart';
 import '../app/theme.dart';
 import '../app/update_ui.dart';
 import '../core/app_info.dart';
@@ -47,11 +48,7 @@ class ClientSettingsPage extends StatelessWidget {
                           title: '关于',
                           child: Row(
                             children: [
-                              const Icon(
-                                Symbols.cast_connected_rounded,
-                                size: 34,
-                                color: EtColors.primary,
-                              ),
+                              const RoleIcon(role: 'client', size: 36),
                               const SizedBox(width: 14),
                               const Expanded(
                                 child: Column(

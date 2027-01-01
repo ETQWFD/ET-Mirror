@@ -2,15 +2,15 @@
 #
 # 前置：Flutter SDK 3.47.7、Visual Studio 2022（“使用 C++ 的桌面开发”）、Inno Setup 6
 # 用法（PowerShell，在仓库根目录）：
-#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.1.0
-#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.1.0
+#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role server -Version 1.1.1
+#   powershell -ExecutionPolicy Bypass -File packaging\windows\build_windows.ps1 -Role client -Version 1.1.1
 # 产物（dist\windows\）：
 #   ET-Mirror-<Server|Client>-Setup-<Version>-x64.exe            Inno Setup 安装包
 #   ET-Mirror-<Server|Client>-<Version>-windows-x64-portable.zip  免安装便携包
 param(
   [ValidateSet('server', 'client')]
   [string]$Role = 'server',
-  [string]$Version = '1.1.0'
+  [string]$Version = '1.1.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +19,11 @@ Set-Location $root
 
 $roleCap = if ($Role -eq 'server') { 'Server' } else { 'Client' }
 $appName = if ($Role -eq 'server') { 'ETOS Mirror 服务端' } else { 'ETOS Mirror 客户端' }
+
+# 按角色写入 Windows 可执行文件图标（服务端=手机发送信号，客户端=信号接收）
+$roleIcon = Join-Path $root "assets\icons\windows\$Role.ico"
+if (-not (Test-Path $roleIcon)) { throw "缺少角色图标：$roleIcon（先运行 packaging\icons\generate_icons.py）" }
+Copy-Item -Force $roleIcon (Join-Path $root 'windows\runner\resources\app_icon.ico')
 
 Write-Host "==> flutter build windows --release ($Role)"
 flutter build windows --release -t "lib\main_$Role.dart"

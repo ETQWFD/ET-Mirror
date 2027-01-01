@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 ARCH="amd64"
 DIST="$ROOT/dist/linux"
 FLUTTER_BIN="${FLUTTER_BIN:-/home/user/dev/flutter/bin/flutter}"
@@ -57,8 +57,12 @@ EOF
   cp -a "$bundle/." "$debroot/opt/et-mirror/$role/"
   ln -s "/opt/et-mirror/$role/$exe" "$debroot/usr/bin/$exe"
 
+  local role_icon="$ROOT/assets/linux_icon_${role}_512.png"
+  if [ ! -f "$role_icon" ]; then
+    role_icon="$ROOT/assets/icon_512.png"
+  fi
   python3 "$ROOT/packaging/linux/make_icons.py" \
-    "$ROOT/assets/icon_512.png" "$debroot/usr/share/icons/hicolor" "et-mirror-$role"
+    "$role_icon" "$debroot/usr/share/icons/hicolor" "et-mirror-$role"
 
   cat > "$debroot/usr/share/applications/et-mirror-$role.desktop" <<EOF
 [Desktop Entry]
