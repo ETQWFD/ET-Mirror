@@ -206,10 +206,10 @@ et_mirror/
 
 ### 4.2 Windows（x64 EXE 原生构建，NSIS 安装包）
 
-- `ET-Mirror-Server-Setup-1.2.1-x64.exe`：**NSIS 3 安装包**，`RequestExecutionLevel=admin`，默认安装到 `Program Files\ETOS Mirror\ETOS Mirror 服务端`，创建开始菜单与桌面快捷方式；安装/卸载自动添加/清理 Windows 防火墙入站规则（TCP 45679 / UDP 45678）；`ETMirrorServer.exe` 内嵌 `requireAdministrator` 清单，**每次运行自动请求管理员权限**（保障防火墙规则与系统级录屏捕获）
+- `ET-Mirror-Server-Setup-1.2.1-x64.exe`：**NSIS 3 安装包**，`RequestExecutionLevel=admin`，默认安装到 `Program Files\ETOS Mirror\ETOS Mirror 服务端`，创建开始菜单与桌面快捷方式；安装/卸载自动添加/清理 Windows 防火墙入站规则（TCP 45679 / UDP 45678）；`ETMirrorServer.exe` 启动时检测管理员令牌，未提权则通过 `ShellExecuteW("runas")` 自动以管理员身份重启自身，**每次运行都会自动获取管理员权限**（保障防火墙规则与系统级录屏捕获；用户取消 UAC 时仍可以普通权限继续运行）
 - `ET-Mirror-Client-Setup-1.2.1-x64.exe`：NSIS 普通权限安装包（`RequestExecutionLevel=user`），安装到 `%LOCALAPPDATA%\Programs\ETOS Mirror\ETOS Mirror 客户端`
 - `ET-Mirror-Server-1.2.1-windows-x64-portable.zip` / `ET-Mirror-Client-1.2.1-windows-x64-portable.zip`：免安装便携包，解压后运行 `ETMirrorServer.exe`（会请求管理员） / `ETMirrorClient.exe`
-- 安装脚本：`packaging/windows/etmirror.nsi`；构建脚本 `packaging/windows/build_windows.ps1` 按角色写入权限清单（server=`requireAdministrator`，client=`asInvoker`）并调用 `makensis`
+- 安装脚本：`packaging/windows/etmirror.nsi`（NSIS 3 Unicode，服务端 `RequestExecutionLevel admin`、客户端 `user`）；构建脚本 `packaging/windows/build_windows.ps1` 按角色写入编译期角色开关 `windows/runner/role_config.h`（仅服务端启用启动自动提权）并调用 `makensis`
 - 构建方式：GitHub Actions `windows-latest` 运行器原生 `flutter build windows --release`（云主机不接触用户本地系统，也不依赖本地 Windows 环境），工作流见 `.github/workflows/build-windows.yml`
 
 ### 4.3 Linux（x86_64）
@@ -285,7 +285,7 @@ bash packaging/macos/build_dmg.sh client 1.2.1
 
 ```bash
 flutter analyze
-flutter test            # 30 个用例：更新服务、虚拟网卡过滤、窄屏布局、扫码解码、中继配置/凭证/SDP/ICE（10 项）、中继服务器端到端（3 项）
+flutter test            # 37 个用例：更新服务、虚拟网卡过滤、窄屏布局、扫码解码、中继配置/凭证/SDP/ICE、中继服务器端到端、扫码免确认/windows 屏源选择（7 项）
 ```
 
 ### 5.6 中继服务器（ET Relay）
@@ -324,20 +324,23 @@ curl -H "x-et-key: 你的密钥" http://127.0.0.1:45680/api/devices
 
 ### 1.2.1
 
-- `flutter analyze`：No issues found（103.1s）
-- `flutter test`：30 个用例全部通过（原有 17 项 + 中继配置 10 项 + 中继服务器端到端 3 项）
-- Linux 端 1.2.1 中继联调（Xvfb 双显示 :77 服务端 / :78 客户端，本机 `et-relay-server-linux-x64` :45680 + Key `etrelay-test-key-123456`）：
-  - 未配置中继时：服务端设置页显示「未配置（仅局域网直连）」，客户端仅能发现局域网 `127.0.0.1:45679`
-  - 服务端弹窗填写 `127.0.0.1:45680` 两个服务器字段、`http://127.0.0.1:45680`、Key 并确认后：设置页显示「已连接中继服务器 · 远程 ID 243476262」；`GET /api/devices` 返回 `id=243476262,name=ETOS Mirror,online:true`
-  - 客户端弹窗填相同配置并确认后：设置页显示「已连接中继服务器 · 发现 1 台远程服务端」，设备列表首条为带「远程」徽章的 `ETOS Mirror / 远程设备 · 中继 ID 243476262`，第二条为局域网设备；重启客户端后配置持久化并自动恢复远程发现
-  - 点击远程设备输入配对码 → 服务端弹出真实来源 IP（`::ffff:127.0.0.1`）的配对请求 → 确认后客户端进入「实时投屏中」并渲染服务端真实画面（`960×600 · 27 fps · 0 ms`），服务端标题显示「投屏 1 台」；中继日志记录 `客户端 -> 服务端 243476262 (c0)` 会话
-  - 修复：中继握手缺少 `role=client` 导致连接被拒；配对码/手动配对弹窗关闭时提前 dispose 控制器导致的 `_dependents.isEmpty` 崩溃（改为 StatefulWidget 持有控制器）
-- Linux 中继单文件：`--version`、`--help`、`:45699` 启动、`/health`、`/api/devices`（未鉴权 401 / 带 Key 200）实测通过；`packaging/relay/deploy_relay.sh` 通过 `bash -n`
-- 受限说明：本云主机无 root/无 systemd，未能安装运行 coturn，因此强制 TURN 转发的真实媒体链路只做了凭证算法单元测试（RFC 5766 测试向量），未做本机 coturn 实网验证
-- Linux 正式包：`et-mirror-{server,client}-1.2.1-linux-x64.tar.gz`（约 19.0/19.9 MB）与 `et-mirror-{server,client}_1.2.1_amd64.deb`（约 16.3 MB，`dpkg-deb` 校验 Version `1.2.1`、Architecture `amd64`、描述含「局域网 / 中继远程实时投屏」）
+- `flutter analyze`：No issues found
+- `flutter test`：37 个用例全部通过（原有 30 项 + 新增 `test/pair_via_and_capture_test.dart` 7 项：扫码 `qr` / 局域网 `lan` / 未知 `via` 解析、协议常量与错误文案、Windows 桌面屏幕源选择、显式 `deviceId.exact` 约束、空源退化约束）
+- Windows 录屏根因修复：`flutter_webrtc` 1.8.0 在 Windows 上 `getDisplayMedia` 默认 `source_id="0"` 且 `FindSource` 仅查找已缓存源，未先枚举桌面源会抛 `source not found!` 导致服务端录屏失败；现新增 `lib/server/desktop_capture.dart`，在 Windows/Linux 捕获前先调用 `desktopCapturer.getSources(types:[SourceType.Screen])` 取真实屏幕源 ID 并以 `deviceId:{exact:<id>}` 传给 `getDisplayMedia`，首次失败延迟 400ms 刷新源再重试一次（Linux Xvfb 实测该路径可正常出图）
+- 扫码免确认配对（Linux 联调，Xvfb :77 服务端自动进入「实时监控中」，配对码 7369）：
+  - 发送 `{"op":"pair","code":"7369","device":"QR测试客户端","via":"qr"}`：服务端不弹确认框，立即返回 `pair_ok{"via":"qr"}` 与 `offer`，界面如 `screenshots/01-server-auto-monitoring.png`（无确认框）
+  - 发送 `via:"lan"`：服务端无响应并弹出「配对请求（局域网测试客户端/7369/127.0.0.1）」（`screenshots/02-server-lan-pair-prompt.png`）；xdotool 点击「确认」后才收到 `pair_ok / ice / offer`
+- 多设备同时观看（Linux 联调，Xvfb :77 服务端 / :78 客户端 1 / :79 客户端 2）：
+  - 两台客户端依次经局域网配对确认后，服务端显示「实时监控中 · 投屏 2 台 / 当前连接数 2 台设备」并列出两台设备（`screenshots/03-server-two-viewers.png`）
+  - 客户端 1 实测投屏 `1280×800 · 27 fps · 0 ms · 直连`，客户端 2 同时投屏 `640×400 · 25 fps · 3 ms · 直连`，客户端 1 全程不断流；联调结束进程已全部清理
+  - 服务端新增局域网配对确认队列 `_promptQueue`，并发请求逐个弹窗不丢失
+- Linux 正式包：`et-mirror-{server,client}-1.2.1-linux-x64.tar.gz`（约 19.98/19.95 MB）与 `et-mirror-{server,client}_1.2.1_amd64.deb`（约 16.36/16.33 MB，`dpkg-deb` 校验 Version `1.2.1`、Architecture `amd64`、描述含「局域网 / 中继远程实时投屏」）
 - Android 正式包：3 ABI × 2 角色 release 加固 APK 构建通过（`--split-per-abi --obfuscate`）；`aapt dump badging` 校验 6 个 APK 均为 versionName `1.2.1`，arm64-v8a versionCode `4006`、armeabi-v7a `3006`、x86_64 `6006`，包名 `com.et.etmirror.{server,client}`；体积：服务端 31.68/23.42/37.07 MB，客户端 32.01/23.80/37.40 MB（arm64/v7/x64）
-- Windows + 中继 CI：GitHub Actions `windows-latest` 运行 `53129682688` 成功（`build-windows` 5m08s、`build-relay` 1m48s）；Windows 服务端/客户端 EXE 冒烟测试通过，中继 Windows exe 冒烟测试 `--version` 通过；已发布 `server-v1.2.1` / `client-v1.2.1` / `relay-v1.2.1` 三个 Release
-- Release 资产：`server-v1.2.1` 与 `client-v1.2.1` 各 8 项（Android 3 APK、Windows Setup EXE + portable ZIP、Linux tar.gz + deb、SHA256SUMS），`relay-v1.2.1` 5 项（Linux/Windows 中继、deploy_relay.sh、README.md、SHA256SUMS）；`update.json` 中服务端/客户端 14 个下载链接 + 中继 4 个链接全部 HTTP 200
+- 中继（1.2.0 起，1.2.1 重建）：Linux 单文件 `--version`、`--help`、`:45699` 启动、`/health`、`/api/devices`（未鉴权 401 / 带 Key 200）实测通过；`packaging/relay/deploy_relay.sh` 通过 `bash -n`；TURN 凭证算法已用 RFC 5766 官方测试向量做单元测试
+- Windows + 中继 CI：GitHub Actions `windows-latest` 运行 `53137582571` 成功（`build-windows` 与 `build-relay` 均成功）；NSIS 3.13（Unicode，x86-unicode）编译服务端/客户端安装包通过，PE 校验均为 Nullsoft Installer；服务端安装包 `RequestExecutionLevel=admin`、客户端安装包 `asInvoker`；便携包冒烟测试 `server smoke test: ALIVE`、`client smoke test: ALIVE`，中继 Windows exe `--version` 通过
+- Windows 管理员权限：服务端可执行文件 `ETMirrorServer.exe` 启动时通过 `advapi32!CheckTokenMembership` 检测管理员令牌，未提权则调用 `shell32!ShellExecuteW("runas")` 以管理员身份重启自身并退出普通权限实例；便携包 PE 导入表确认 `SHELL32.dll` / `ADVAPI32.dll`；NSIS 服务端安装/卸载自动添加/清理 Windows 防火墙 TCP 45679 / UDP 45678
+- Release 资产：`server-v1.2.1` / `client-v1.2.1` 各 8 项（Android 3 APK、Windows Setup EXE + portable ZIP、Linux tar.gz + deb、`{server,client}-SHA256SUMS.txt`），`relay-v1.2.1` 5 项（Linux/Windows 中继、deploy_relay.sh、README.md、relay-SHA256SUMS.txt）；`update.json` 中服务端/客户端/中继共 18 个下载链接全部 HTTP 200
+- 验证边界：本云主机为 Linux，无 Windows 图形桌面与 Android 真机，因此 Windows 真实桌面捕获链路仅通过代码路径与 Linux Xvfb 同路径实测、CI 链接构建与进程存活冒烟验证，未在 Windows 真机点击验证画面；Android 端未真机点测扫码；NSIS 安装向导未在 Windows 上交互执行安装/卸载；强制 TURN 中转媒体未在公网 coturn 实例实测
 
 ### 1.1.2 及以前
 
