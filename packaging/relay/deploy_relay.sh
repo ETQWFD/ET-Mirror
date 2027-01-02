@@ -8,6 +8,7 @@
 #   4. 如系统启用了 ufw / firewalld，自动放行所需端口
 #
 # 用法：
+#   内置 STUN 端口由本脚本关闭（ET_RELAY_STUN_PORT=0），统一使用同机 coturn 提供 STUN/TURN，避免 3478 端口冲突。
 #   sudo bash deploy_relay.sh [--key <至少8位的随机密钥>] [--host <公网IP或域名>]
 #                             [--port 45680] [--turn-port 3478] [--public-ip <NAT公网IP>]
 #                             [--tls-cert fullchain.pem --tls-key privkey.pem]
@@ -165,6 +166,7 @@ umask 077
 cat > /etc/et-relay/relay.env <<EOF
 ET_RELAY_KEY=$KEY
 ET_RELAY_PORT=$RELAY_PORT
+ET_RELAY_STUN_PORT=0
 EOF
 if [[ "$TLS_ENABLED" == "1" ]]; then
   cat >> /etc/et-relay/relay.env <<EOF

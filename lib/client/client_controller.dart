@@ -27,6 +27,8 @@ class ClientState {
     this.relayConfig = RelayConfig.empty,
     this.relayError,
     this.quality = VideoQualityPreset.auto,
+    this.audioMuted = false,
+    this.audioVolume = 1.0,
   });
 
   /// 当前局域网内发现到的服务端列表。
@@ -53,8 +55,12 @@ class ClientState {
   /// 轮询中继设备目录失败时的提示。
   final String? relayError;
 
-  /// 当前观看画质档位。
+  /// 当前观看画质档位（默认自动）。
   final VideoQualityPreset quality;
+
+  /// 远端实时声音静音状态与音量（0.0 - 1.0）。
+  final bool audioMuted;
+  final double audioVolume;
 
   bool get streaming => phase == ClientPhase.streaming;
   bool get busy =>
@@ -72,6 +78,8 @@ class ClientState {
     RelayConfig? relayConfig,
     Object? relayError = _unset,
     VideoQualityPreset? quality,
+    bool? audioMuted,
+    double? audioVolume,
   }) {
     return ClientState(
       servers: servers ?? this.servers,
@@ -87,6 +95,8 @@ class ClientState {
           ? this.relayError
           : relayError as String?,
       quality: quality ?? this.quality,
+      audioMuted: audioMuted ?? this.audioMuted,
+      audioVolume: audioVolume ?? this.audioVolume,
     );
   }
 }
@@ -102,6 +112,9 @@ class ClientController extends Notifier<ClientState> {
   SharedPreferences? _prefs;
   RelayConfig _relayConfig = RelayConfig.empty;
   String _clientId = '';
+
+  /// 服务端 ID -> 持久配对令牌：一次配对成功永久免输入配对码直连。
+  final Map<String, String> _trustedServerTokens = <String, String>{};
   bool _pollingRemote = false;
   bool _booted = false;
   bool _scanPaused = false;
@@ -142,6 +155,21 @@ class ClientController extends Notifier<ClientState> {
       );
     }
     _clientId = cid;
+    _trustedServerTokens.clear();
+    try {
+      final raw = _prefs?.getString(clientServerTokensPrefsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (k is String && v is String) {
+              final t = normalizePairToken(v);
+              if (k.isNotEmpty && t.isNotEmpty) _trustedServerTokens[k] = t;
+            }
+          });
+        }
+      }
+    } catch (_) {}
     final savedQuality = _prefs?.getString(_qualityPrefsKey);
     state = state.copyWith(
       relayConfig: _relayConfig,
@@ -296,7 +324,9 @@ class ClientController extends Notifier<ClientState> {
     return a.width == b.width &&
         a.height == b.height &&
         a.fps?.round() == b.fps?.round() &&
-        a.rttMs?.round() == b.rttMs?.round();
+        a.rttMs?.round() == b.rttMs?.round() &&
+        a.path == b.path &&
+        a.audioActive == b.audioActive;
   }
 
   void _onClientState(ClientPhase phase, String? message) {
@@ -358,26 +388,79 @@ class ClientController extends Notifier<ClientState> {
     } catch (_) {}
   }
 
+  String _serverTokenKey(ServerInfo info) => info.id;
+
+  /// 该服务端是否已保存有效配对授权（一次授权永久有效）。
+  bool hasTrustedServer(ServerInfo info) {
+    final token = _trustedServerTokens[_serverTokenKey(info)];
+    return token != null && token.isNotEmpty;
+  }
+
+  Future<void> _persistServerTokens() async {
+    try {
+      await _prefs?.setString(
+        clientServerTokensPrefsKey,
+        jsonEncode(_trustedServerTokens),
+      );
+    } catch (_) {}
+  }
+
+  void _saveServerToken(String key, String token) {
+    final t = normalizePairToken(token);
+    if (key.isEmpty || t.isEmpty) return;
+    if (_trustedServerTokens[key] == t) return;
+    _trustedServerTokens[key] = t;
+    unawaited(_persistServerTokens());
+  }
+
+  void _clearServerToken(String key) {
+    if (_trustedServerTokens.remove(key) == null) return;
+    unawaited(_persistServerTokens());
+  }
+
   /// 连接指定房间并配对。
+  ///
+  /// [useSavedToken] 为 true 时不需配对码，直接携带已保存的持久配对令牌连接；
+  /// 令牌失效会自动清除并提示重新输入配对码。
   Future<void> connect(
     ServerInfo info,
     String code, {
     bool viaQr = false,
+    bool useSavedToken = false,
   }) async {
     final fallback = Platform.isAndroid ? '安卓客户端' : 'ET 客户端';
     final device = LocalInfo.deviceName(fallback: fallback);
     if (_clientId.isEmpty) _clientId = const Uuid().v4();
     state = state.copyWith(roomName: info.name, error: null, stats: null);
-    // 让即将建立的会话从握手完成起就使用当前选择的画质档位。
+    // 让即将建立的会话从握手完成起就使用当前选择的画质档位（默认自动）。
     _client.setQuality(state.quality.id);
+    final key = _serverTokenKey(info);
+    final savedToken = useSavedToken ? (_trustedServerTokens[key] ?? '') : '';
     await _client.connect(
       info,
-      code,
+      useSavedToken ? '' : code,
       deviceName: device,
       relayConfig: _relayConfig,
       viaQr: viaQr,
       clientId: _clientId,
+      pairToken: savedToken,
+      onPairToken: (token) => _saveServerToken(key, token),
+      onPairTokenRejected: () => _clearServerToken(key),
     );
+  }
+
+  /// 静音 / 取消静音远端实时声音。
+  Future<void> setAudioMuted(bool muted) async {
+    if (state.audioMuted == muted) return;
+    state = state.copyWith(audioMuted: muted);
+    await _client.setAudioMuted(muted);
+  }
+
+  /// 拖动音量条：0.0 - 1.0，同时自动解除静音。
+  Future<void> setAudioVolume(double volume) async {
+    final v = volume.clamp(0.0, 1.0);
+    state = state.copyWith(audioVolume: v, audioMuted: false);
+    await _client.setAudioVolume(v);
   }
 
   /// 扫码结果直连：自动填入配对码并发起配对。

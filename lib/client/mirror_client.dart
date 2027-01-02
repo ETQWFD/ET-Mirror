@@ -14,7 +14,14 @@ enum ClientPhase { idle, connecting, pairing, negotiating, streaming, failed }
 
 /// 播放统计（来自 WebRTC getStats）。
 class VideoStats {
-  const VideoStats({this.rttMs, this.fps, this.width, this.height, this.path});
+  const VideoStats({
+    this.rttMs,
+    this.fps,
+    this.width,
+    this.height,
+    this.path,
+    this.audioActive = false,
+  });
 
   final double? rttMs;
   final double? fps;
@@ -23,6 +30,9 @@ class VideoStats {
 
   /// 已选通的链路类型：直连 / P2P 打洞 / 中继转发。
   final String? path;
+
+  /// 是否已持续收到远端音频包。
+  final bool audioActive;
 }
 
 class _RelayConnectException implements Exception {
@@ -45,6 +55,20 @@ class MirrorClient {
 
   ClientPhase phase = ClientPhase.idle;
   String? errorMessage;
+
+  /// 远端实时声音轨道与本地播放控制（静音 / 音量）。
+  MediaStreamTrack? _remoteAudioTrack;
+  bool _audioMuted = false;
+  double _audioVolume = 1.0;
+  bool _audioLogged = false;
+
+  /// 配对成功回传的持久令牌与令牌失效通知。
+  void Function(String token)? _onPairToken;
+  void Function()? _onPairTokenRejected;
+
+  bool get audioMuted => _audioMuted;
+  double get audioVolume => _audioVolume;
+  bool get hasRemoteAudio => _remoteAudioTrack != null;
 
   /// 当前观看端希望使用的画质 ID；连接/切换期间保持，重连后自动重新下发。
   String _qualityId = VideoQualityPreset.auto.id;
@@ -145,8 +169,14 @@ class MirrorClient {
     RelayConfig relayConfig = RelayConfig.empty,
     bool viaQr = false,
     String clientId = '',
+    String pairToken = '',
+    void Function(String token)? onPairToken,
+    void Function()? onPairTokenRejected,
   }) async {
     await disconnect(silent: true);
+    _onPairToken = onPairToken;
+    _onPairTokenRejected = onPairTokenRejected;
+    _audioLogged = false;
     final session = ++_session;
     _setPhase(ClientPhase.connecting, null);
     final endpoint = info.remote
@@ -170,12 +200,13 @@ class MirrorClient {
         // 告知中继服务器把本连接转发到目标服务端（远程 ID）
         ws.add(jsonEncode({'op': 'connect', 'target': info.id}));
       }
-      // 发送配对请求：配对码由服务端校验；via=qr 表示扫码（服务端自动放行），
-      // via=lan 表示局域网搜索（服务端弹确认框）；device 用于展示来源设备。
+      // 发送配对请求：正确配对码立即放行；已授权设备可直接携带持久令牌
+      // 免输配对码连接（一次授权永久有效）。device 仅用于展示来源设备。
       ws.add(
         jsonEncode({
           'op': Ops.pair,
           'code': code,
+          if (pairToken.isNotEmpty) 'token': pairToken,
           'device': deviceName,
           'via': viaQr ? Ops.pairViaQr : Ops.pairViaLan,
           if (clientId.isNotEmpty) 'cid': clientId,
@@ -256,9 +287,18 @@ class MirrorClient {
     }
     switch (m['op']) {
       case Ops.pairDenied:
-        _fail(pairReasonText('${m['reason']}'), hard: true);
+        final tokenInvalid = m['token_invalid'] == true;
+        if (tokenInvalid) _onPairTokenRejected?.call();
+        _fail(
+          tokenInvalid
+              ? '配对授权已失效，请重新输入配对码连接'
+              : pairReasonText('${m['reason']}'),
+          hard: true,
+        );
         break;
       case Ops.pairOk:
+        final token = normalizePairToken(m['token']);
+        if (token.isNotEmpty) _onPairToken?.call(token);
         _setPhase(ClientPhase.negotiating, null);
         await _createPeer(session);
         break;
@@ -332,9 +372,13 @@ class MirrorClient {
     }
     _pc = pc;
 
-    // 收到远端视频轨道后交给渲染器（确保渲染器已初始化）
+    // 收到远端轨道：音频交给本地播放控制并自动播放，视频交给渲染器。
     pc.onTrack = (event) async {
       if (session != _session || !identical(_pc, pc)) return;
+      if (event.track.kind == 'audio') {
+        unawaited(_attachRemoteAudio(event.track));
+        return;
+      }
       if (event.streams.isEmpty) return;
       if (prepareFuture == null) {
         try {
@@ -376,6 +420,47 @@ class MirrorClient {
     };
   }
 
+  Future<void> _attachRemoteAudio(MediaStreamTrack track) async {
+    _remoteAudioTrack = track;
+    _audioLogged = false;
+    debugPrint('ET Mirror 客户端: 收到远端实时音频轨，开始播放声音');
+    if (Platform.isAndroid) {
+      // 手机端强制走扬声器播放远端声音（插耳机时系统会自动切换）
+      try {
+        await Helper.setSpeakerphoneOn(true);
+      } catch (_) {}
+    }
+    await _applyAudioSettings();
+  }
+
+  Future<void> _applyAudioSettings() async {
+    final track = _remoteAudioTrack;
+    if (track == null) return;
+    try {
+      track.enabled = !_audioMuted;
+    } catch (_) {}
+    final volume = _audioMuted ? 0.0 : _audioVolume.clamp(0.0, 1.0);
+    try {
+      await Helper.setVolume(volume, track);
+    } catch (_) {
+      // 部分桌面平台未实现 setVolume：静音仍由 track.enabled 生效
+    }
+  }
+
+  /// 静音 / 取消静音远端实时声音。
+  Future<void> setAudioMuted(bool muted) async {
+    _audioMuted = muted;
+    await _applyAudioSettings();
+  }
+
+  /// 设置远端实时声音音量（0.0 - 1.0）。
+  Future<void> setAudioVolume(double volume) async {
+    _audioVolume = volume.clamp(0.0, 1.0);
+    // 拖动音量条时自动解除静音，避免用户以为没有声音
+    if (_audioVolume > 0) _audioMuted = false;
+    await _applyAudioSettings();
+  }
+
   Future<void> _onOffer(int session, String sdp) async {
     if (session != _session) return;
     // 服务端切换画质时会复用同一信令连接发来新的 offer（重建收发连接）。
@@ -384,6 +469,7 @@ class MirrorClient {
     final old = _pc;
     if (old != null) {
       _pc = null;
+      _remoteAudioTrack = null;
       _remoteReady = false;
       _pendingIce.clear();
       try {
@@ -447,6 +533,10 @@ class MirrorClient {
 
   Future<void> _release() async {
     _remoteReady = false;
+    _remoteAudioTrack = null;
+    _audioLogged = false;
+    _onPairToken = null;
+    _onPairTokenRejected = null;
     _activeRelayConfig = RelayConfig.empty;
     _pendingIce.clear();
     final creating = _creatingPeer;
@@ -511,6 +601,7 @@ class MirrorClient {
       double? fps;
       int? width;
       int? height;
+      var audioActive = false;
       String? bestPairId;
       String? selectedCandidateId;
       final candidateTypes = <String, String>{};
@@ -525,6 +616,13 @@ class MirrorClient {
             final h = v['frameHeight'];
             if (w is num) width = w.toInt();
             if (h is num) height = h.toInt();
+          } else if (kind == 'audio') {
+            final packets = v['packetsReceived'];
+            final bytes = v['bytesReceived'];
+            if ((packets is num && packets > 0) ||
+                (bytes is num && bytes > 0)) {
+              audioActive = true;
+            }
           }
         } else if (r.type == 'candidate-pair') {
           final state = v['state'];
@@ -556,12 +654,17 @@ class MirrorClient {
           path = '直连';
         }
       }
+      if (audioActive && !_audioLogged) {
+        _audioLogged = true;
+        debugPrint('ET Mirror 客户端: 已收到远端实时音频数据包（有声播放正常）');
+      }
       return VideoStats(
         rttMs: rttMs,
         fps: fps,
         width: width,
         height: height,
         path: path,
+        audioActive: audioActive,
       );
     } catch (_) {
       return null;

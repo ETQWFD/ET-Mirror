@@ -8,12 +8,14 @@ import 'relay_server.dart';
 ///
 /// 用法：
 ///   et-relay-server --key <预共享密钥> [--port 45680] [--bind 0.0.0.0]
-///                   [--tls-cert fullchain.pem --tls-key privkey.pem] [--check]
-/// 环境变量：ET_RELAY_KEY、ET_RELAY_PORT、ET_RELAY_BIND、
+///                   [--stun-port 3478] [--tls-cert fullchain.pem --tls-key privkey.pem] [--check]
+/// 环境变量：ET_RELAY_KEY、ET_RELAY_PORT、ET_RELAY_BIND、ET_RELAY_STUN_PORT、
 ///           ET_RELAY_TLS_CERT、ET_RELAY_TLS_KEY
 Future<void> main(List<String> argv) async {
   String? key;
   int port = int.tryParse(Platform.environment['ET_RELAY_PORT'] ?? '') ?? 45680;
+  int stunPort =
+      int.tryParse(Platform.environment['ET_RELAY_STUN_PORT'] ?? '') ?? 3478;
   String? bind = Platform.environment['ET_RELAY_BIND'];
   String? tlsCert = Platform.environment['ET_RELAY_TLS_CERT'];
   String? tlsKey = Platform.environment['ET_RELAY_TLS_KEY'];
@@ -33,6 +35,10 @@ Future<void> main(List<String> argv) async {
       port = int.tryParse(argv[++i]) ?? port;
     } else if (arg.startsWith('--port=')) {
       port = int.tryParse(arg.substring('--port='.length)) ?? port;
+    } else if (arg == '--stun-port' && i + 1 < argv.length) {
+      stunPort = int.tryParse(argv[++i]) ?? stunPort;
+    } else if (arg.startsWith('--stun-port=')) {
+      stunPort = int.tryParse(arg.substring('--stun-port='.length)) ?? stunPort;
     } else if (arg == '--bind' && i + 1 < argv.length) {
       bind = argv[++i];
     } else if (arg.startsWith('--bind=')) {
@@ -92,6 +98,7 @@ Future<void> main(List<String> argv) async {
       bindAddress: bind,
       tlsCertPath: useTls ? cert : null,
       tlsKeyPath: useTls ? certKey : null,
+      stunPort: 0,
     );
     try {
       await probe.start();
@@ -112,6 +119,7 @@ Future<void> main(List<String> argv) async {
     bindAddress: bind,
     tlsCertPath: useTls ? cert : null,
     tlsKeyPath: useTls ? certKey : null,
+    stunPort: stunPort,
     log: (msg) {
       final now = DateTime.now().toLocal().toString().substring(0, 19);
       stdout.writeln('[$now] $msg');
@@ -146,11 +154,12 @@ ET Relay ${AppInfo.version} —— ET Mirror 自部署中继服务器
 
 用法：
   et-relay-server --key <预共享密钥> [--port 45680] [--bind 0.0.0.0]
-                  [--tls-cert fullchain.pem --tls-key privkey.pem] [--check]
+                  [--stun-port 3478] [--tls-cert fullchain.pem --tls-key privkey.pem] [--check]
 
 参数：
   --key, -k        必填。与 App“连接中继器”里填写的 Key 保持一致（至少 8 位可见 ASCII 字符）。
   --port           中继 HTTP/WebSocket 端口，默认 45680。
+  --stun-port      内置 STUN 端口，默认 3478；填 0 关闭（被 coturn 占用时自动跳过）。
   --bind           监听地址，默认双栈监听（IPv4 + IPv6）；可填 0.0.0.0 或 ::。
   --tls-cert       PEM 证书链（如 Let's Encrypt fullchain.pem）；填写后直接提供 HTTPS/WSS。
   --tls-key        证书私钥（privkey.pem）；必须与 --tls-cert 同时提供。
@@ -159,7 +168,7 @@ ET Relay ${AppInfo.version} —— ET Mirror 自部署中继服务器
   --help, -h       显示本帮助。
 
 环境变量：
-  ET_RELAY_KEY、ET_RELAY_PORT、ET_RELAY_BIND、ET_RELAY_TLS_CERT、ET_RELAY_TLS_KEY
+  ET_RELAY_KEY、ET_RELAY_PORT、ET_RELAY_BIND、ET_RELAY_STUN_PORT、ET_RELAY_TLS_CERT、ET_RELAY_TLS_KEY
 
 配套 coturn（STUN/TURN，端口 3478）请运行 packaging/relay/deploy_relay.sh 一键部署，
 或参考 packaging/relay/README.md 手动配置；coturn 的 static-auth-secret 必须与 --key 相同。

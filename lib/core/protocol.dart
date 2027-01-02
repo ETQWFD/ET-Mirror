@@ -14,13 +14,11 @@ class EtPorts {
 ///   C -> 广播 `ET_DISCOVER`
 ///   S -> 单播 `{"t":"ET_ANNOUNCE","id":"<uuid>","name":"<房间名>","wsPort":45679}`
 /// 信令阶段（WebSocket JSON 文本帧）：
-///   C -> S `{"op":"pair","code":"1234","device":"<设备名>","via":"qr"|"lan","cid":"<客户端ID>","quality":"auto|4k|1080p|720p|480p"}`
-///     - `via:"qr"`：扫码配对，二维码自带配对码，服务端自动放行、不弹确认框
-///     - `via:"lan"`（或缺省）：局域网搜索配对；首次连接必须校验配对码并由服务端
-///       用户确认，成功配对过的受信任设备（同一 `cid`）下次输入正确配对码即自动放行
-///     - `cid`：客户端持久化的匿名设备标识，用于记住已信任设备并免去重复确认
-///     - `quality`：客户端期望画质，服务端首次建立连接即按该档位编码，避免连上后再重协商
-///   S -> C `{"op":"pair_denied","reason":"..."}` / `{"op":"pair_ok"}`
+///   C -> S `{"op":"pair","code":"1234","device":"<设备名>","via":"qr"|"lan","cid":"<客户端ID>","token":"<配对令牌>","quality":"auto|4k|1080p|720p|480p"}`
+///     - `code`：4 位配对码；只要配对码正确服务端立即放行，无需人工确认
+///     - `token`：上次配对成功后服务端颁发的持久配对令牌；同一设备再次连接可直接携带令牌免输配对码
+///     - `via` / `cid` / `quality`：来源、客户端持久设备 ID 与期望画质
+///   S -> C `{"op":"pair_denied","reason":"..."}` / `{"op":"pair_ok","token":"<持久配对令牌>"}`
 ///   S -> C `{"op":"offer","sdp":"..."}`
 ///   C -> S `{"op":"answer","sdp":"..."}`
 ///   双向  `{"op":"ice","candidate":"...","sdpMid":"...","sdpMLineIndex":0}`
@@ -158,8 +156,53 @@ class IcePayload {
   };
 }
 
-/// 服务端本地持久化“已信任客户端 ID”的 SharedPreferences 键。
+/// 服务端本地持久化“已信任客户端 ID”的 SharedPreferences 键（兼容旧版）。
 const String trustedClientsPrefsKey = 'trusted_clients_v1';
+
+/// 服务端持久化 `客户端ID -> 配对令牌` 映射的 SharedPreferences 键。
+const String trustedTokensPrefsKey = 'trusted_client_tokens_v1';
+
+/// 客户端持久化 `服务端ID -> 配对令牌` 映射的 SharedPreferences 键。
+const String clientServerTokensPrefsKey = 'trusted_server_tokens_v1';
+
+/// 配对令牌：32-128 位十六进制字符（由服务端随机生成）。
+String normalizePairToken(Object? raw) {
+  final token = '${raw ?? ''}'.trim().toLowerCase();
+  if (token.length < 32 || token.length > 128) return '';
+  if (!RegExp(r'^[0-9a-f]+$').hasMatch(token)) return '';
+  return token;
+}
+
+/// 生成 32 位随机十六进制配对令牌（128 bit 熵）。
+String generatePairToken() {
+  final rnd = Random.secure();
+  final b = StringBuffer();
+  for (var i = 0; i < 32; i++) {
+    b.write(rnd.nextInt(16).toRadixString(16));
+  }
+  return b.toString();
+}
+
+/// 校验客户端携带的配对令牌是否与服务端为该设备保存的令牌一致。
+bool isTrustedPairToken({
+  required String clientId,
+  required String token,
+  required Map<String, String> trustedTokens,
+}) {
+  final cid = normalizeClientId(clientId);
+  final provided = normalizePairToken(token);
+  if (cid.isEmpty || provided.isEmpty) return false;
+  final expected = normalizePairToken(trustedTokens[cid]);
+  if (expected.isEmpty || expected.length != provided.length) return false;
+  var diff = 0;
+  for (var i = 0; i < provided.length; i++) {
+    diff |= provided.codeUnitAt(i) ^ expected.codeUnitAt(i);
+  }
+  return diff == 0;
+}
+
+/// 配对码是否为 4 位数字。
+bool isPairCodeFormat(String code) => RegExp(r'^\d{4}$').hasMatch(code.trim());
 
 /// 规整客户端设备标识：仅允许 8-64 位字母/数字/`-`/`_`，无效返回空串。
 String normalizeClientId(Object? raw) {
@@ -167,17 +210,6 @@ String normalizeClientId(Object? raw) {
   if (id.length < 8 || id.length > 64) return '';
   if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(id)) return '';
   return id;
-}
-
-/// 配对是否无需服务端再弹窗确认：扫码配对，或已信任设备再次使用正确配对码。
-bool shouldAutoApprovePair({
-  required bool fromQr,
-  required String clientId,
-  required Set<String> trustedClientIds,
-}) {
-  if (fromQr) return true;
-  final cid = normalizeClientId(clientId);
-  return cid.isNotEmpty && trustedClientIds.contains(cid);
 }
 
 /// 生成随机 4 位配对码（1000 - 9999）。

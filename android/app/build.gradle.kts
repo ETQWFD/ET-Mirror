@@ -55,6 +55,10 @@ android {
             dimension = "role"
             applicationIdSuffix = ".client"
         }
+        create("relay") {
+            dimension = "role"
+            applicationIdSuffix = ".relay"
+        }
     }
 
     buildTypes {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math';
 
@@ -196,9 +197,22 @@ class ServerController extends Notifier<ServerState> {
     _relayDeviceId = relayId;
     final relayConfig = RelayConfig.load(prefs);
     final trustedClients = prefs?.getStringList(trustedClientsPrefsKey) ?? const <String>[];
+    final trustedTokens = <String, String>{};
+    try {
+      final raw = prefs?.getString(trustedTokensPrefsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (k is String && v is String) trustedTokens[k] = v;
+          });
+        }
+      }
+    } catch (_) {}
 
     final server = MirrorServer(id: id, roomName: roomName);
     server.setTrustedClients(trustedClients);
+    server.setTrustedTokens(trustedTokens);
     server.onTrustedClientsChanged = (ids) {
       unawaited(
         prefs
@@ -206,9 +220,15 @@ class ServerController extends Notifier<ServerState> {
             .then((_) {}, onError: (_) {}),
       );
     };
+    server.onTrustedTokensChanged = (tokens) {
+      unawaited(
+        prefs
+            ?.setString(trustedTokensPrefsKey, jsonEncode(tokens))
+            .then((_) {}, onError: (_) {}),
+      );
+    };
     _server = server;
     server.onChanged = _sync;
-    server.onConfirmPair = _confirmPair;
     server.onNotice = (msg) {
       if (!_disposed) state = state.copyWith(notice: msg);
     };
@@ -295,7 +315,7 @@ class ServerController extends Notifier<ServerState> {
     );
   }
 
-  Future<bool> _confirmPair(String device, String code, String remoteIp) {
+  Future<bool> confirmPair(String device, String code, String remoteIp) {
     if (_disposed) return Future<bool>.value(false);
     final prompt = PairPrompt(
       device: device,

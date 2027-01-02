@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../core/app_info.dart';
 
@@ -25,12 +26,18 @@ class RelayServer {
     this.log,
     this.tlsCertPath,
     this.tlsKeyPath,
+    this.stunPort = 3478,
   });
 
   final String key;
   final int port;
   final String? bindAddress;
   final void Function(String message)? log;
+
+  /// 内置 STUN 监听端口：默认 3478（与 TURN 共用端口时若被 coturn 占用会自动跳过）；
+  /// 设为 0 可关闭内置 STUN；设为 -1 由系统分配临时端口（测试用）。
+  final int stunPort;
+  RawDatagramSocket? _stun;
 
   /// 可选：PEM 证书链与私钥路径；两者必须同时提供。
   final String? tlsCertPath;
@@ -45,6 +52,8 @@ class RelayServer {
 
   bool get isRunning => _http != null;
   int get portInUse => _http?.port ?? port;
+  bool get stunRunning => _stun != null;
+  int get stunPortInUse => _stun?.port ?? 0;
   int get onlineDeviceCount => _hosts.length;
   int get activeSessionCount => _clients.length;
 
@@ -91,6 +100,76 @@ class RelayServer {
       'ET Relay 已启动: $scheme://${addr ?? '0.0.0.0'}:${server.port} '
       '（双栈 IPv4/IPv6${tls ? '，TLS 已启用' : ''}）',
     );
+    await _startStun();
+  }
+
+  /// 启动内置 STUN 应答器：没有安装 coturn 时，客户端/服务端仍可通过
+  /// `stun:<本机>:3478` 拿到公网映射候选并完成 UDP 打洞直连。
+  Future<void> _startStun() async {
+    if (stunPort == 0) return;
+    try {
+      final bind = (bindAddress != null && bindAddress!.trim().isNotEmpty)
+          ? InternetAddress(bindAddress!.trim())
+          : InternetAddress.anyIPv4;
+      final sock = await RawDatagramSocket.bind(
+        bind,
+        stunPort < 0 ? 0 : stunPort,
+      );
+      _stun = sock;
+      sock.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = sock.receive();
+        if (dg != null) _handleStunRequest(sock, dg);
+      });
+      log?.call('内置 STUN 已启动: udp://${bind.address}:${sock.port}');
+    } catch (e) {
+      log?.call('内置 STUN 未启动（UDP $stunPort 可能已被 coturn 占用）: $e');
+    }
+  }
+
+  /// 处理 RFC 5389 Binding Request，返回 XOR-MAPPED-ADDRESS。
+  void _handleStunRequest(RawDatagramSocket sock, Datagram dg) {
+    final data = dg.data;
+    if (data.length < 20) return;
+    // Message Type = Binding Request (0x0001)，Magic Cookie = 0x2112A442
+    if (data[0] != 0x00 || data[1] != 0x01) return;
+    if (data[4] != 0x21 ||
+        data[5] != 0x12 ||
+        data[6] != 0xA4 ||
+        data[7] != 0x42) {
+      return;
+    }
+    final addr = dg.address;
+    if (addr.type != InternetAddressType.IPv4) return;
+    final raw = addr.rawAddress;
+    if (raw.length != 4) return;
+    final out = Uint8List(32);
+    out[0] = 0x01;
+    out[1] = 0x01; // Binding Success Response
+    out[2] = 0x00;
+    out[3] = 0x0C; // Attribute length = 12
+    out[4] = 0x21;
+    out[5] = 0x12;
+    out[6] = 0xA4;
+    out[7] = 0x42;
+    for (var i = 0; i < 12; i++) {
+      out[8 + i] = data[8 + i];
+    }
+    out[20] = 0x00;
+    out[21] = 0x20; // XOR-MAPPED-ADDRESS
+    out[22] = 0x00;
+    out[23] = 0x08;
+    out[24] = 0x00;
+    out[25] = 0x01; // IPv4
+    out[26] = ((dg.port >> 8) & 0xff) ^ 0x21;
+    out[27] = (dg.port & 0xff) ^ 0x12;
+    out[28] = raw[0] ^ 0x21;
+    out[29] = raw[1] ^ 0x12;
+    out[30] = raw[2] ^ 0xA4;
+    out[31] = raw[3] ^ 0x42;
+    try {
+      sock.send(out, addr, dg.port);
+    } catch (_) {}
   }
 
   Future<void> stop() async {
@@ -104,6 +183,10 @@ class RelayServer {
     }
     await _http?.close(force: true);
     _http = null;
+    try {
+      _stun?.close();
+    } catch (_) {}
+    _stun = null;
   }
 
   bool _checkKey(String? provided) {
@@ -178,7 +261,8 @@ class RelayServer {
         'version': AppInfo.version,
         'protocol': 1,
         'tls': isTls,
-        'stunPort': 3478,
+        'stunPort': _stun?.port ?? 3478,
+        'stunActive': _stun != null,
         'turnPort': 3478,
         'devices': _hosts.length,
         'sessions': _clients.length,

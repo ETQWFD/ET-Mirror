@@ -33,11 +33,14 @@ class SignalingConnection {
   /// 客户端自报的设备名，在 pair 消息中携带。
   String device = '';
 
-  /// 配对来源：`qr` 表示扫码（自动放行），`lan` 表示局域网搜索（首次需用户确认）。
+  /// 配对来源：`qr` 表示扫码，否则为 `lan`。
   String pairVia = Ops.pairViaLan;
 
-  /// 客户端持久化设备标识：用于记住已配对过的受信任设备，下次免确认直连。
+  /// 客户端持久化设备标识：用于记住已配对过的受信任设备并绑定配对令牌。
   String clientId = '';
+
+  /// 客户端上次配对成功时拿到的持久配对令牌，再次连接可免输配对码。
+  String pairToken = '';
 
   /// 客户端在配对请求中携带的期望画质，服务端首次建连即按此档位编码。
   String requestedQuality = '';
@@ -107,9 +110,12 @@ Future<void> dispatchSignalingRaw(
           ? Ops.pairViaQr
           : Ops.pairViaLan;
       conn.clientId = normalizeClientId(m['cid'] ?? m['clientId']);
+      conn.pairToken = normalizePairToken(m['token']);
       final q = '${m['quality'] ?? ''}'.trim().toLowerCase();
       conn.requestedQuality =
           (q.length <= 16 && RegExp(r'^[a-z0-9]+$').hasMatch(q)) ? q : '';
+      // 携带了合法格式的持久令牌且配对码为空时，也进入配对处理（令牌校验）
+      if (code.isEmpty && conn.pairToken.isEmpty) break;
       await onPair?.call(conn, code, conn.device);
       break;
     case Ops.answer:

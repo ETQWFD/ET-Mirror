@@ -102,43 +102,64 @@ void main() {
       expect(conn.requestedQuality, isEmpty);
     });
 
-    test('已配对过的受信任设备再次用配对码连接无需人工确认', () {
+    test('配对令牌格式规范化与持久授权校验', () {
       const cid = '550e8400-e29b-41d4-a716-446655440000';
-      expect(
-        shouldAutoApprovePair(
-          fromQr: false,
-          clientId: cid,
-          trustedClientIds: {cid},
-        ),
-        isTrue,
-      );
-      expect(
-        shouldAutoApprovePair(
-          fromQr: false,
-          clientId: cid,
-          trustedClientIds: const <String>{},
-        ),
-        isFalse,
-      );
-      expect(
-        shouldAutoApprovePair(
-          fromQr: false,
-          clientId: '',
-          trustedClientIds: {'', cid},
-        ),
-        isFalse,
-      );
-      expect(
-        shouldAutoApprovePair(
-          fromQr: true,
-          clientId: '',
-          trustedClientIds: const <String>{},
-        ),
-        isTrue,
-      );
+      final token = generatePairToken();
+      expect(token.length, 32);
+      expect(normalizePairToken('  ${token.toUpperCase()} '), token);
+      expect(normalizePairToken('short'), isEmpty);
+      expect(normalizePairToken('z' * 32), isEmpty);
       expect(normalizeClientId('  $cid  '), cid);
       expect(normalizeClientId('short'), isEmpty);
       expect(normalizeClientId('bad id with space'), isEmpty);
+      expect(
+        isTrustedPairToken(
+          clientId: cid,
+          token: token,
+          trustedTokens: {cid: token},
+        ),
+        isTrue,
+      );
+      expect(
+        isTrustedPairToken(
+          clientId: cid,
+          token: generatePairToken(),
+          trustedTokens: {cid: token},
+        ),
+        isFalse,
+      );
+      expect(
+        isTrustedPairToken(
+          clientId: cid,
+          token: token,
+          trustedTokens: const <String, String>{},
+        ),
+        isFalse,
+      );
+      expect(isPairCodeFormat('4821'), isTrue);
+      expect(isPairCodeFormat('482a'), isFalse);
+    });
+
+    test('配对请求可携带持久令牌且空配对码的令牌请求会进入配对处理', () async {
+      final conn = _virtualConn();
+      var called = 0;
+      String? seenCode;
+      await dispatchSignalingRaw(
+        conn,
+        jsonEncode({
+          'op': Ops.pair,
+          'code': '',
+          'token': 'a' * 32,
+          'cid': '550e8400-e29b-41d4-a716-446655440000',
+        }),
+        onPair: (c, code, device) async {
+          called++;
+          seenCode = code;
+        },
+      );
+      expect(called, 1);
+      expect(seenCode, isEmpty);
+      expect(conn.pairToken, 'a' * 32);
     });
 
     test('扫码来源在协议层使用 qr 常量', () {

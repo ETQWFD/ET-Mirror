@@ -57,6 +57,7 @@ class ClientPage extends ConsumerStatefulWidget {
 class _ClientPageState extends ConsumerState<ClientPage> {
   DesktopShell? _shell;
   final Map<String, FocusNode> _roomFocus = {};
+  final GlobalKey<_PlayerViewState> _playerKey = GlobalKey<_PlayerViewState>();
 
   @override
   void initState() {
@@ -96,14 +97,21 @@ class _ClientPageState extends ConsumerState<ClientPage> {
 
   String _shellStatus(ClientState s) {
     if (s.streaming) return '实时投屏中';
-    if (s.busy) return s.phase == ClientPhase.pairing ? '等待服务端确认' : '正在连接';
+    if (s.busy) return s.phase == ClientPhase.pairing ? '正在验证配对授权' : '正在连接';
     if (s.phase == ClientPhase.failed) return '连接失败';
     return '等待连接';
   }
 
   void _handleBack() {
     final state = ref.read(clientControllerProvider);
-    if (state.streaming || state.busy) {
+    if (state.streaming) {
+      // 手机播放页：返回键呼出/收起“遥控器”控制面板，而不是直接断开投屏。
+      final handled = _playerKey.currentState?.handleBack() ?? false;
+      if (handled) return;
+      unawaited(ref.read(clientControllerProvider.notifier).disconnect());
+      return;
+    }
+    if (state.busy) {
       unawaited(ref.read(clientControllerProvider.notifier).disconnect());
     }
   }
@@ -132,17 +140,34 @@ class _ClientPageState extends ConsumerState<ClientPage> {
     final ip = value[0].trim();
     final port = int.tryParse(value[1].trim()) ?? EtPorts.signaling;
     final code = value[2].trim();
+    final info = ServerInfo(
+      id: 'manual-$ip:$port',
+      name: ip,
+      ip: ip,
+      wsPort: port,
+    );
+    final controller = ref.read(clientControllerProvider.notifier);
+    final trusted = controller.hasTrustedServer(info);
+    if (trusted) {
+      // 已授权过的地址：直接使用持久令牌免配对码直连
+      await controller.connect(info, '', useSavedToken: true);
+      return;
+    }
     if (ip.isEmpty || code.length != 4) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('请填写地址与 4 位配对码')));
       return;
     }
-    final info = ServerInfo(id: 'manual-$ip', name: ip, ip: ip, wsPort: port);
-    await ref.read(clientControllerProvider.notifier).connect(info, code);
+    await controller.connect(info, code);
   }
 
-  /// 点击房间后输入 4 位配对码再连接。
+  /// 点击房间：已授权设备直接免配对码直连；首次连接只需输入正确配对码。
   Future<void> _askCode(ServerInfo info) async {
+    final controller = ref.read(clientControllerProvider.notifier);
+    if (controller.hasTrustedServer(info)) {
+      await controller.connect(info, '', useSavedToken: true);
+      return;
+    }
     final code = await showDialog<String>(
       context: context,
       builder: (_) => _CodeDialog(info: info),
@@ -153,7 +178,7 @@ class _ClientPageState extends ConsumerState<ClientPage> {
           .showSnackBar(const SnackBar(content: Text('请输入 4 位配对码')));
       return;
     }
-    await ref.read(clientControllerProvider.notifier).connect(info, code);
+    await controller.connect(info, code);
   }
 
   void _openSettings() {
@@ -172,7 +197,7 @@ class _ClientPageState extends ConsumerState<ClientPage> {
 
     Widget body;
     if (state.streaming) {
-      body = _PlayerView(state: state);
+      body = _PlayerView(key: _playerKey, state: state);
     } else if (state.busy) {
       body = _ConnectingView(state: state);
     } else if (state.phase == ClientPhase.failed) {
@@ -755,7 +780,7 @@ class _FailedView extends ConsumerWidget {
 }
 
 class _PlayerView extends ConsumerStatefulWidget {
-  const _PlayerView({required this.state});
+  const _PlayerView({super.key, required this.state});
 
   final ClientState state;
 
@@ -768,6 +793,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView> {
   Timer? _hintTimer;
   bool _zoomed = false;
   bool _showHint = true;
+  bool _controlsVisible = false;
   Offset _doubleTapPosition = Offset.zero;
 
   bool get _isMobile =>
@@ -789,6 +815,26 @@ class _PlayerViewState extends ConsumerState<_PlayerView> {
     if (zoomed != _zoomed && mounted) {
       setState(() => _zoomed = zoomed);
     }
+  }
+
+  /// 手机播放页按返回键：呼出 / 收起遥控器面板（画面中央浮层）。
+  /// 返回 true 表示已消费该返回事件（不会断开投屏）。
+  bool handleBack() {
+    if (!_isMobile) return false;
+    if (!mounted) return true;
+    setState(() {
+      _controlsVisible = !_controlsVisible;
+      _showHint = false;
+    });
+    return true;
+  }
+
+  void _setControlsVisible(bool visible) {
+    if (!mounted || _controlsVisible == visible) return;
+    setState(() {
+      _controlsVisible = visible;
+      _showHint = false;
+    });
   }
 
   /// 手机端进入播放页自动切到横屏 + 沉浸式全屏，让画面尽可能铺满屏幕。
@@ -846,7 +892,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView> {
 
   double get _zoomValue => _transform.value.getMaxScaleOnAxis();
 
-  String _statsText(ClientState state) {
+  String _statsText(ClientState state, {bool includeAudio = false}) {
     final stats = state.stats;
     final statsParts = <String>[];
     if (stats != null) {
@@ -857,10 +903,17 @@ class _PlayerViewState extends ConsumerState<_PlayerView> {
         statsParts.add('${stats.fps!.round()} fps');
       }
       if (stats.rttMs != null) {
-        statsParts.add('${stats.rttMs!.toStringAsFixed(0)} ms');
+        statsParts.add('延迟 ${stats.rttMs!.toStringAsFixed(0)} ms');
       }
       if (stats.path != null && stats.path!.isNotEmpty) {
         statsParts.add(stats.path!);
+      }
+    }
+    if (includeAudio) {
+      if (stats?.audioActive == true) {
+        statsParts.add(state.audioMuted ? '实时声音（已静音）' : '实时声音');
+      } else {
+        statsParts.add(state.audioMuted ? '已静音' : '声音连接中');
       }
     }
     statsParts.add(state.quality.shortLabel);
@@ -873,6 +926,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView> {
     final controller = ref.read(clientControllerProvider.notifier);
     final renderer = controller.renderer;
     final statsParts = _statsText(state);
+    final mobile = _isMobile;
     return ColoredBox(
       color: Colors.black,
       child: Stack(
@@ -902,134 +956,166 @@ class _PlayerViewState extends ConsumerState<_PlayerView> {
               ),
             ),
           ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 26),
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0xCC000000), Color(0x00000000)],
+          // 桌面端保留顶部栏（统计 / 画质 / 断开）；手机端连接后隐藏顶部统计，
+          // 改为按返回键呼出遥控器面板，保持纯净全屏观看。
+          if (!mobile)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 26),
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xCC000000), Color(0x00000000)],
+                  ),
                 ),
-              ),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 700;
-                  final title = state.roomName ?? '';
-                  final qualityButton = _QualityButton(
-                    current: state.quality,
-                    compact: compact,
-                    onSelected: (preset) =>
-                        controller.setQuality(preset),
-                  );
-                  final disconnect = EtDangerButton(
-                    label: '断开',
-                    icon: Symbols.link_off_rounded,
-                    compact: compact,
-                    onPressed: () => controller.disconnect(),
-                  );
-                  if (!compact) {
-                    return Row(
-                      children: [
-                        const ByEtBadge(),
-                        const SizedBox(width: 12),
-                        const RoleIcon(role: 'server', size: 22),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            title,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                        const Spacer(),
-                        if (statsParts.isNotEmpty) ...[
-                          Text(
-                            statsParts,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: EtColors.muted,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                        ],
-                        qualityButton,
-                        const SizedBox(width: 10),
-                        disconnect,
-                      ],
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final compact = constraints.maxWidth < 700;
+                    final title = state.roomName ?? '';
+                    final qualityButton = _QualityButton(
+                      current: state.quality,
+                      compact: compact,
+                      onSelected: (preset) =>
+                          controller.setQuality(preset),
                     );
-                  }
-                  // 手机窄屏：房间名 / 统计信息放两行，画质与断开使用紧凑按钮。
-                  return Row(
-                    children: [
-                      const ByEtBadge(),
-                      const SizedBox(width: 10),
-                      const RoleIcon(role: 'server', size: 22),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
+                    final disconnect = EtDangerButton(
+                      label: '断开',
+                      icon: Symbols.link_off_rounded,
+                      compact: compact,
+                      onPressed: () => controller.disconnect(),
+                    );
+                    if (!compact) {
+                      return Row(
+                        children: [
+                          const ByEtBadge(),
+                          const SizedBox(width: 12),
+                          const RoleIcon(role: 'server', size: 22),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
                               title,
-                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 15,
+                                fontSize: 16,
                                 fontWeight: FontWeight.w600,
                                 color: Colors.white,
                               ),
                             ),
-                            if (statsParts.isNotEmpty) ...[
-                              const SizedBox(height: 2),
+                          ),
+                          const Spacer(),
+                          if (statsParts.isNotEmpty) ...[
+                            Text(
+                              statsParts,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: EtColors.muted,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                          ],
+                          qualityButton,
+                          const SizedBox(width: 10),
+                          disconnect,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        const ByEtBadge(),
+                        const SizedBox(width: 10),
+                        const RoleIcon(role: 'server', size: 22),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
                               Text(
-                                statsParts,
+                                title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  fontSize: 12,
-                                  color: EtColors.muted,
-                                  fontFeatures: [FontFeature.tabularFigures()],
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
                                 ),
                               ),
+                              if (statsParts.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  statsParts,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: EtColors.muted,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      qualityButton,
-                      const SizedBox(width: 8),
-                      disconnect,
-                    ],
-                  );
-                },
+                        const SizedBox(width: 8),
+                        qualityButton,
+                        const SizedBox(width: 8),
+                        disconnect,
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
-          ),
-          // 放大 / 还原按钮：不依赖手势也能一键放大，方便手机横屏观看。
-          Positioned(
-            right: 14,
-            bottom: 14,
-            child: SafeArea(
-              child: _RoundOverlayButton(
-                icon: _zoomed
-                    ? Symbols.zoom_out_map_rounded
-                    : Symbols.zoom_in_rounded,
-                tooltip: _zoomed ? '还原画面' : '放大画面',
-                label: _zoomed ? '1×' : '放大',
-                onTap: () => _toggleZoom(),
+          // 手机遥控器面板：延迟 / 画质 / 声音 / 放大 / 断开。
+          if (mobile && _controlsVisible)
+            Positioned.fill(
+              child: Container(
+                color: const Color(0x88000000),
+                alignment: Alignment.center,
+                child: SafeArea(
+                  child: _MobileRemotePanel(
+                    roomName: state.roomName ?? '',
+                    statsText: _statsText(state, includeAudio: true),
+                    quality: state.quality,
+                    audioMuted: state.audioMuted,
+                    audioVolume: state.audioVolume,
+                    audioActive: state.stats?.audioActive == true,
+                    zoomed: _zoomed,
+                    onClose: () => _setControlsVisible(false),
+                    onQuality: (preset) => controller.setQuality(preset),
+                    onToggleMute: () =>
+                        controller.setAudioMuted(!state.audioMuted),
+                    onVolume: (v) => unawaited(controller.setAudioVolume(v)),
+                    onToggleZoom: () => _toggleZoom(),
+                    onDisconnect: () {
+                      _setControlsVisible(false);
+                      unawaited(controller.disconnect());
+                    },
+                  ),
+                ),
               ),
             ),
-          ),
+          // 放大 / 还原按钮：桌面端以及手机未展开遥控器时常驻，方便一键放大。
+          if (!mobile || !_controlsVisible)
+            Positioned(
+              right: 14,
+              bottom: 14,
+              child: SafeArea(
+                child: _RoundOverlayButton(
+                  icon: _zoomed
+                      ? Symbols.zoom_out_map_rounded
+                      : Symbols.zoom_in_rounded,
+                  tooltip: _zoomed ? '还原画面' : '放大画面',
+                  label: _zoomed ? '1×' : '放大',
+                  onTap: () => _toggleZoom(),
+                ),
+              ),
+            ),
           if (_showHint)
             Positioned(
               left: 16,
@@ -1045,15 +1131,292 @@ class _PlayerViewState extends ConsumerState<_PlayerView> {
                       color: const Color(0x99000000),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Text(
-                      '双指缩放 · 双击放大',
-                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                    child: Text(
+                      mobile ? '按返回键呼出遥控器 · 双指缩放' : '双指缩放 · 双击放大',
+                      style: const TextStyle(fontSize: 12, color: Colors.white70),
                     ),
                   ),
                 ),
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 手机端“遥控器”面板：集中显示延迟统计并调节画质、声音、缩放与断开。
+class _MobileRemotePanel extends StatelessWidget {
+  const _MobileRemotePanel({
+    required this.roomName,
+    required this.statsText,
+    required this.quality,
+    required this.audioMuted,
+    required this.audioVolume,
+    required this.audioActive,
+    required this.zoomed,
+    required this.onClose,
+    required this.onQuality,
+    required this.onToggleMute,
+    required this.onVolume,
+    required this.onToggleZoom,
+    required this.onDisconnect,
+  });
+
+  final String roomName;
+  final String statsText;
+  final VideoQualityPreset quality;
+  final bool audioMuted;
+  final double audioVolume;
+  final bool audioActive;
+  final bool zoomed;
+  final VoidCallback onClose;
+  final ValueChanged<VideoQualityPreset> onQuality;
+  final VoidCallback onToggleMute;
+  final ValueChanged<double> onVolume;
+  final VoidCallback onToggleZoom;
+  final VoidCallback onDisconnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = audioMuted || audioVolume <= 0.001;
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 760),
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xF21A1D23),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0x33FFFFFF)),
+        boxShadow: const [
+          BoxShadow(color: Color(0x99000000), blurRadius: 18, offset: Offset(0, 6)),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const ByEtBadge(),
+              const SizedBox(width: 8),
+              const RoleIcon(role: 'server', size: 20),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  roomName.isEmpty ? '遥控器' : '$roomName · 遥控器',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: onClose,
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(Icons.close_rounded, size: 20, color: Colors.white70),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            statsText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 11.5,
+              color: Colors.white70,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Text(
+                '画质',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white70,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final preset in VideoQualityPreset.values) ...[
+                        _RemoteChip(
+                          label: preset == VideoQualityPreset.auto
+                              ? '自动'
+                              : preset.shortLabel,
+                          selected: preset.id == quality.id,
+                          onTap: () => onQuality(preset),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                tooltip: muted ? '取消静音' : '静音',
+                onPressed: onToggleMute,
+                icon: Icon(
+                  muted ? Symbols.volume_off_rounded : Symbols.volume_up_rounded,
+                  size: 20,
+                  color: muted ? const Color(0xFFE57373) : Colors.white,
+                ),
+              ),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                    activeTrackColor: EtColors.primary,
+                    inactiveTrackColor: const Color(0x44FFFFFF),
+                    thumbColor: Colors.white,
+                    overlayColor: const Color(0x33FFFFFF),
+                  ),
+                  child: Slider(
+                    value: audioVolume.clamp(0.0, 1.0),
+                    onChanged: onVolume,
+                  ),
+                ),
+              ),
+              Text(
+                audioActive ? (muted ? '静音' : '${(audioVolume * 100).round()}%') : (muted ? '静音' : '连接中'),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: Colors.white70,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              _RemoteActionButton(
+                icon: zoomed
+                    ? Symbols.zoom_out_map_rounded
+                    : Symbols.zoom_in_rounded,
+                label: zoomed ? '还原画面' : '放大画面',
+                onTap: onToggleZoom,
+              ),
+              const Spacer(),
+              _RemoteActionButton(
+                icon: Symbols.link_off_rounded,
+                label: '断开投屏',
+                danger: true,
+                onTap: onDisconnect,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RemoteChip extends StatelessWidget {
+  const _RemoteChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? EtColors.primary : const Color(0x22FFFFFF),
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? EtColors.primary : const Color(0x33FFFFFF),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? Colors.white : Colors.white70,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RemoteActionButton extends StatelessWidget {
+  const _RemoteActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.danger = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = danger ? const Color(0x33EF5350) : const Color(0x22FFFFFF);
+    final fg = danger ? const Color(0xFFFF8A80) : Colors.white;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(9),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: fg),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1268,8 +1631,9 @@ class _CodeDialogState extends State<_CodeDialog> {
           ),
           const SizedBox(height: 8),
           const Text(
-            '输入服务端二维码下方的配对码',
-            style: TextStyle(color: EtColors.muted, fontSize: 13),
+            '输入服务端显示的 4 位配对码即可直接连接，无需对方确认；一次配对后永久免输入',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: EtColors.muted, fontSize: 12.5, height: 1.45),
           ),
         ],
       ),
@@ -1338,7 +1702,7 @@ class _ManualPairDialogState extends State<_ManualPairDialog> {
             controller: _code,
             maxLength: 4,
             decoration: const InputDecoration(
-              hintText: '配对码',
+              hintText: '配对码（已配对过的地址可留空）',
               counterText: '',
             ),
             keyboardType: TextInputType.number,

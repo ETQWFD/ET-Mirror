@@ -157,22 +157,49 @@ void main() {
       expect(find.text('返回列表'), findsOneWidget);
     });
 
-    testWidgets('客户端播放页顶栏不溢出且显示实时统计', (tester) async {
+    testWidgets('手机播放页隐藏顶部统计，返回键呼出遥控器面板', (tester) async {
       await _setPhoneSize(tester);
       await tester.pumpWidget(_wrapClient(const ClientState(
         servers: <ServerInfo>[],
         phase: ClientPhase.streaming,
         roomName: 'ETOS Mirror',
-        stats: VideoStats(rttMs: 8, fps: 30, width: 1280, height: 720),
+        stats: VideoStats(
+          rttMs: 8,
+          fps: 30,
+          width: 1280,
+          height: 720,
+          audioActive: true,
+        ),
       )));
       await tester.pump();
       expect(tester.takeException(), isNull);
-      expect(find.text('断开'), findsOneWidget);
+      // 连接后默认纯净全屏：隐藏顶部延迟/帧率统计和断开按钮
+      expect(find.textContaining('1280×720'), findsNothing);
+      expect(find.textContaining('延迟'), findsNothing);
+      expect(find.text('断开'), findsNothing);
+      // 按返回键呼出遥控器（不会断开连接）
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('遥控器'), findsOneWidget);
       expect(find.textContaining('1280×720'), findsOneWidget);
-      expect(find.textContaining('30 fps'), findsOneWidget);
+      expect(find.textContaining('延迟 8 ms'), findsOneWidget);
+      expect(find.textContaining('实时声音'), findsOneWidget);
+      expect(find.text('画质'), findsOneWidget);
+      for (final label in ['自动', '4K', '1080P', '720P', '480P']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.text('放大画面'), findsOneWidget);
+      expect(find.text('断开投屏'), findsOneWidget);
+      // 再按一次返回键收起面板，仍停留在播放页
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('遥控器'), findsNothing);
+      expect(find.textContaining('1280×720'), findsNothing);
     });
 
-    testWidgets('客户端播放页可切换画质（含 4K 原画）', (tester) async {
+    testWidgets('手机遥控器面板可切换画质（含 4K 原画）', (tester) async {
       await _setPhoneSize(tester);
       final controller = _CapturingClientController(const ClientState(
         servers: <ServerInfo>[],
@@ -192,15 +219,10 @@ void main() {
       ));
       await tester.pump();
       expect(tester.takeException(), isNull);
-      expect(find.text('1080P'), findsOneWidget);
-      await tester.tap(find.byTooltip('切换画质'));
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('4K 原画'), findsOneWidget);
-      expect(find.text('1080P 超清'), findsOneWidget);
-      expect(find.text('720P 高清'), findsOneWidget);
-      expect(find.text('480P 流畅'), findsOneWidget);
-      expect(find.text('自动'), findsOneWidget);
-      await tester.tap(find.text('4K 原画'));
+      expect(find.text('画质'), findsOneWidget);
+      await tester.tap(find.text('4K'));
       await tester.pumpAndSettle();
       expect(controller.selected, VideoQualityPreset.uhd4k);
       expect(tester.takeException(), isNull);

@@ -603,7 +603,7 @@ class _InfoPanel extends ConsumerWidget {
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: 4),
           child: Text(
-            '启动后自动实时监控并持续同步屏幕；客户端配对确认后即可观看实时画面，全部断开后仍保持监控。',
+            '启动后自动实时监控并持续同步屏幕与实时声音；客户端输入正确配对码即可直接观看（一次配对永久免输入），全部断开后仍保持监控。',
             style: TextStyle(color: EtColors.muted, fontSize: 13, height: 1.5),
           ),
         ),

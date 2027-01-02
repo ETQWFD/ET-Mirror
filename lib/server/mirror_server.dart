@@ -76,21 +76,26 @@ class MirrorServer {
   SignalingServer? _signaling;
   DiscoveryResponder? _discovery;
   MediaStream? _screenStream;
+
+  /// 桌面系统音频回环不可用时的回退音频流（例如 Android 采集麦克风声音）。
+  MediaStream? _audioStream;
   Future<MediaStream?>? _captureInFlight;
   int _captureEpoch = 0;
   final Map<String, PeerSession> _peers = {};
   final Map<String, VideoQualityPreset> _pendingQuality = {};
-  /// 已成功配对过的受信任客户端 ID：下次再输入正确配对码可免确认直连。
+  /// 已成功配对过的受信任客户端 ID（兼容旧版持久化）。
   final Set<String> _trustedClients = <String>{};
+
+  /// 客户端 ID -> 配对令牌：一次配对成功、永久有效，之后免输配对码直连。
+  final Map<String, String> _trustedTokens = <String, String>{};
   int? _captureWidth;
   int? _captureHeight;
 
-  /// 外部注入：收到配对请求时弹确认框，返回 true 才放行。
-  Future<bool> Function(String device, String code, String remoteIp)?
-  onConfirmPair;
-
   /// 受信任客户端集合变化时回调（用于持久化到本地设置）。
   void Function(Set<String> trusted)? onTrustedClientsChanged;
+
+  /// 受信任设备令牌变化时回调（用于持久化到本地设置）。
+  void Function(Map<String, String> tokens)? onTrustedTokensChanged;
 
   /// 状态变化通知。
   void Function()? onChanged;
@@ -124,12 +129,36 @@ class MirrorServer {
 
   List<String> get trustedClients => _trustedClients.toList()..sort();
 
+  /// 从本地设置恢复持久配对令牌映射。
+  void setTrustedTokens(Map<String, String> tokens) {
+    _trustedTokens.clear();
+    tokens.forEach((cid, token) {
+      final c = normalizeClientId(cid);
+      final t = normalizePairToken(token);
+      if (c.isNotEmpty && t.isNotEmpty) _trustedTokens[c] = t;
+    });
+  }
+
+  Map<String, String> get trustedTokens => Map<String, String>.unmodifiable(_trustedTokens);
+
   bool _rememberTrustedClient(String clientId) {
     final cid = normalizeClientId(clientId);
     if (cid.isEmpty) return false;
     final added = _trustedClients.add(cid);
     if (added) onTrustedClientsChanged?.call(Set<String>.unmodifiable(_trustedClients));
     return added;
+  }
+
+  /// 为已配对设备签发（或复用）持久配对令牌；令牌变化时持久化。
+  String _ensurePairToken(String clientId, {required bool rotate}) {
+    final cid = normalizeClientId(clientId);
+    if (cid.isEmpty) return '';
+    final existing = _trustedTokens[cid];
+    if (!rotate && existing != null && existing.isNotEmpty) return existing;
+    final token = generatePairToken();
+    _trustedTokens[cid] = token;
+    onTrustedTokensChanged?.call(Map<String, String>.unmodifiable(_trustedTokens));
+    return token;
   }
 
   /// 应用中继配置：未配置时断开中继（仅局域网）；配置后注册到中继服务器。
@@ -227,37 +256,37 @@ class MirrorServer {
     String code,
     String device,
   ) async {
-    // 配对码不对直接拒绝，不打扰服务端用户
-    if (code != pairCode) {
-      conn.sendOp(Ops.pairDenied, {'reason': 'code_mismatch'});
-      return;
-    }
-    // 配对放行规则：
-    // 1. 扫码配对：二维码本身已携带配对码，客户端扫码后自动配对，无需服务端确认；
-    // 2. 已配对过的受信任设备（同一 cid）：下次输入正确配对码直接放行，不再弹框；
-    // 3. 首次局域网连接的陌生设备：输入正确配对码后仍需服务端用户点击“确认”。
     final fromQr = conn.pairVia == Ops.pairViaQr;
     final cid = normalizeClientId(conn.clientId);
-    final wasTrusted = cid.isNotEmpty && _trustedClients.contains(cid);
-    if (!shouldAutoApprovePair(
-      fromQr: fromQr,
+    final token = normalizePairToken(conn.pairToken);
+    // 1. 持久配对令牌有效：同一设备一次配对永久免输入配对码、免人工确认。
+    final tokenOk = isTrustedPairToken(
       clientId: cid,
-      trustedClientIds: _trustedClients,
-    )) {
-      final approved =
-          await (onConfirmPair?.call(device, code, conn.remoteIp) ??
-              Future.value(false));
-      if (conn.closed) return;
-      if (!approved) {
-        conn.sendOp(Ops.pairDenied, {'reason': 'user_denied'});
-        return;
-      }
+      token: token,
+      trustedTokens: _trustedTokens,
+    );
+    // 2. 配对码正确：任意设备（扫码 / 局域网搜索 / 手动地址）都立即放行，
+    //    不再弹服务端确认框。
+    final codeOk = code.isNotEmpty && code == pairCode;
+    if (!tokenOk && !codeOk) {
+      conn.sendOp(Ops.pairDenied, {
+        'reason': 'code_mismatch',
+        if (token.isNotEmpty) 'token_invalid': true,
+      });
+      return;
     }
-    // 配对成功即记住该客户端，后续同一设备再次连接只需配对码正确即可直连。
+    final wasTrusted = tokenOk || (cid.isNotEmpty && _trustedClients.contains(cid));
     _rememberTrustedClient(cid);
+    // 仅带配对码连接时签发新令牌（若旧令牌失效也会轮换）；令牌直连则复用。
+    final issued = _ensurePairToken(cid, rotate: codeOk && !tokenOk);
+    debugPrint(
+      'ET Mirror: 配对通过 device=$device via=$fromQr cid=${cid.isEmpty ? '-' : cid} '
+      '${tokenOk ? 'token' : 'code'}${issued.isEmpty ? '' : ' tokenIssued'}',
+    );
     conn.sendOp(Ops.pairOk, {
       if (fromQr) 'via': Ops.pairViaQr,
       if (wasTrusted) 'trusted': true,
+      if (issued.isNotEmpty) 'token': issued,
     });
     await _startSession(conn);
   }
@@ -309,7 +338,7 @@ class MirrorServer {
     VideoQualityPreset quality,
   ) async {
     final scale = quality.scaleForHeight(_captureHeight);
-    var added = false;
+    var videoAdded = false;
     final videos = stream.getVideoTracks();
     if (videos.isNotEmpty) {
       try {
@@ -330,15 +359,53 @@ class MirrorServer {
             ],
           ),
         );
-        added = true;
+        videoAdded = true;
       } catch (e) {
         debugPrint('ET Mirror: addTransceiver(sendEncodings) 失败: $e');
-        added = false;
+        videoAdded = false;
       }
     }
-    if (!added) {
+    if (!videoAdded) {
       for (final track in stream.getTracks()) {
         await pc.addTrack(track, stream);
+      }
+    }
+    // 添加实时音频发送轨：优先使用屏幕流自带的系统音频，其次使用回退音频流。
+    final audioOwner = stream.getAudioTracks().isNotEmpty
+        ? stream
+        : (_audioStream?.getAudioTracks().isNotEmpty ?? false ? _audioStream! : null);
+    if (audioOwner != null) {
+      final audioTrack = audioOwner.getAudioTracks().first;
+      var audioAdded = false;
+      try {
+        await pc.addTransceiver(
+          track: audioTrack,
+          init: RTCRtpTransceiverInit(
+            direction: TransceiverDirection.SendOnly,
+            streams: <MediaStream>[audioOwner],
+            sendEncodings: <RTCRtpEncoding>[
+              RTCRtpEncoding(
+                maxBitrate: 128000,
+                minBitrate: 24000,
+                priority: RTCPriorityType.high,
+                networkPriority: RTCPriorityType.high,
+              ),
+            ],
+          ),
+        );
+        audioAdded = true;
+      } catch (e) {
+        debugPrint('ET Mirror: addTransceiver(audio) 失败，改用 addTrack: $e');
+      }
+      // 视频走回退分支时已把 screenStream 的全部轨道 addTrack，此时只有独立的
+      // 回退音频流还需要补加，避免同一音频轨被重复添加。
+      final alreadyAdded = !videoAdded && identical(audioOwner, stream);
+      if (!audioAdded && !alreadyAdded) {
+        try {
+          await pc.addTrack(audioTrack, audioOwner);
+        } catch (e) {
+          debugPrint('ET Mirror: addTrack(audio) 失败: $e');
+        }
       }
     }
   }
@@ -600,6 +667,12 @@ class MirrorServer {
       try {
         videoTrack.enabled = true;
       } catch (_) {}
+      // 尽量在开始对外服务前就拿到音频轨（失败不阻塞画面投屏）。
+      await _ensureAudioFallback(stream);
+      if (epoch != _captureEpoch) {
+        await _disposeStream(stream);
+        return null;
+      }
       // 先取轨道自带的宽高（部分平台提供），没有则读取真实显示器分辨率。
       try {
         final settings = videoTrack.getSettings();
@@ -675,10 +748,42 @@ class MirrorServer {
   }
 
   Future<MediaStream> _requestDisplayStream(String? sourceId) {
+    // 桌面端（Windows 应用回环 / Linux PulseAudio monitor）在 audio:true 时
+    // 会随屏幕流返回系统播放声音轨道；Android 会忽略音频参数，下面再做回退。
     return navigator.mediaDevices.getDisplayMedia({
       'video': buildDesktopCaptureVideoConstraints(sourceId),
-      'audio': false,
+      'audio': true,
     });
+  }
+
+  /// 在屏幕流没有自带音频轨时（Android / 音频回环不可用）采集麦克风声音兜底，
+  /// 保证客户端始终能实时听到服务端现场声音。
+  Future<void> _ensureAudioFallback(MediaStream screenStream) async {
+    if (screenStream.getAudioTracks().isNotEmpty) {
+      debugPrint('ET Mirror: 已捕获系统实时声音（屏幕流回环音频）');
+      return;
+    }
+    final old = _audioStream;
+    if (old != null && old.getAudioTracks().isNotEmpty) return;
+    try {
+      final mic = await navigator.mediaDevices.getUserMedia({
+        'audio': {
+          'echoCancellation': false,
+          'noiseSuppression': false,
+          'autoGainControl': false,
+        },
+        'video': false,
+      });
+      if (mic.getAudioTracks().isEmpty) {
+        await _disposeStream(mic);
+        debugPrint('ET Mirror: 未获取到可用音频轨，客户端将无声');
+        return;
+      }
+      _audioStream = mic;
+      debugPrint('ET Mirror: 已捕获实时声音（麦克风回退音频）');
+    } catch (e) {
+      debugPrint('ET Mirror: 采集实时音频失败: $e');
+    }
   }
 
   Future<void> _handleAnswer(SignalingConnection conn, String sdp) async {
@@ -808,6 +913,11 @@ class MirrorServer {
     _screenStream = null;
     if (stream != null) {
       await _disposeStream(stream);
+    }
+    final audio = _audioStream;
+    _audioStream = null;
+    if (audio != null) {
+      await _disposeStream(audio);
     }
     await onAfterCaptureStopped?.call();
   }

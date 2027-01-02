@@ -32,17 +32,18 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="kicker">ETOS · 屏幕共享工具 · v1.2.2</p>
+          <p class="kicker">ETOS · 屏幕共享工具 · v1.2.3</p>
           <h1>局域网投屏，<br>也能跨网络看。</h1>
-          <p class="lead">ET Mirror 分为服务端与客户端：服务端共享这块屏幕，客户端实时观看。不配置中继时只在局域网内工作；填入自己部署的中继服务器后，可以在公网跨网络观看。</p>
+          <p class="lead">ET Mirror 分为服务端与客户端：服务端共享这块屏幕和系统实时声音，客户端实时观看并播放声音。不配置中继时只在局域网内工作；填入自己部署的中继服务器后，可以在公网跨网络观看。</p>
           <p class="hero-actions">
             <a class="btn" href="#download">选择下载</a>
             <a class="text-link" href="#relay">部署中继服务器</a>
           </p>
           <ul class="hero-facts">
-            <li>扫码自动配对，无需服务端确认</li>
-            <li>多台设备同时观看，各自切换画质</li>
-            <li>观看时自动横屏，双指或双击放大</li>
+            <li>画面与声音实时同步，客户端有声</li>
+            <li>输入配对码直接连接，一次配对永久免输</li>
+            <li>多台设备同时观看，各自切换 4K / 1080P 等画质</li>
+            <li>手机播放页按返回键呼出遥控器，自动横屏与放大</li>
             <li>Windows · Android · Linux</li>
           </ul>
         </div>
@@ -57,7 +58,7 @@
       <div class="wrap">
         <div class="section-head">
           <h2>下载</h2>
-          <p>版本 1.2.2（2027-01-01）。下面的链接直接指向 GitHub Release 中的文件，点击即开始下载。</p>
+          <p>版本 1.2.3（2027-01-02）。下面的链接直接指向 GitHub Release 中的文件，点击即开始下载。</p>
         </div>
 
         <div class="download-grid">
@@ -66,34 +67,34 @@
               <img src="assets/icon-64.png" width="24" height="24" alt="">
               <div>
                 <h3>服务端</h3>
-                <p>共享屏幕的一端。启动即实时监控；局域网配对需服务端确认，扫码自动放行。</p>
+                <p>共享屏幕与系统实时声音的一端。启动即实时监控；输入正确配对码即可直接连接，无需服务端人工确认。</p>
               </div>
             </div>
             <div class="dl-os">
               <h4>Windows 10 / 11 x64</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/ET-Mirror-Server-Setup-1.2.2-x64.exe">安装包 <span>.exe · NSIS</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/ET-Mirror-Server-1.2.2-windows-x64-portable.zip">便携版 <span>.zip</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/ET-Mirror-Server-Setup-1.2.3-x64.exe">安装包 <span>.exe · NSIS</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/ET-Mirror-Server-1.2.3-windows-x64-portable.zip">便携版 <span>.zip</span></a>
               </p>
             </div>
             <div class="dl-os">
               <h4>Android 6.0 及以上</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/ET-Mirror-Server-1.2.2-arm64-v8a.apk">arm64-v8a <span>.apk</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/ET-Mirror-Server-1.2.2-armeabi-v7a.apk">armeabi-v7a <span>.apk</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/ET-Mirror-Server-1.2.2-x86_64.apk">x86_64 <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/ET-Mirror-Server-1.2.3-arm64-v8a.apk">arm64-v8a <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/ET-Mirror-Server-1.2.3-armeabi-v7a.apk">armeabi-v7a <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/ET-Mirror-Server-1.2.3-x86_64.apk">x86_64 <span>.apk</span></a>
               </p>
             </div>
             <div class="dl-os">
               <h4>Linux x64</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/et-mirror-server-1.2.2-linux-x64.tar.gz">免安装包 <span>.tar.gz</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/et-mirror-server_1.2.2_amd64.deb">Debian / Ubuntu <span>.deb</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/et-mirror-server-1.2.3-linux-x64.tar.gz">免安装包 <span>.tar.gz</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/et-mirror-server_1.2.3_amd64.deb">Debian / Ubuntu <span>.deb</span></a>
               </p>
             </div>
             <p class="dl-meta">
-              <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.2/server-SHA256SUMS.txt">SHA256 校验</a>
-              <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.2.2">Release 说明</a>
+              <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/server-v1.2.3/server-SHA256SUMS.txt">SHA256 校验</a>
+              <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.2.3">Release 说明</a>
             </p>
           </article>
 
@@ -102,34 +103,34 @@
               <img src="assets/icon-64.png" width="24" height="24" alt="">
               <div>
                 <h3>客户端</h3>
-                <p>观看屏幕的一端。发现设备、扫码或输入配对码；播放页可切 4K / 1080P / 720P / 480P，自动横屏并可放大画面。</p>
+                <p>观看屏幕并播放声音的一端。发现设备、扫码或输入配对码，一次配对后永久免输入；播放页可切 4K / 1080P / 720P / 480P，自动横屏并可放大画面。</p>
               </div>
             </div>
             <div class="dl-os">
               <h4>Windows 10 / 11 x64</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/ET-Mirror-Client-Setup-1.2.2-x64.exe">安装包 <span>.exe · NSIS</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/ET-Mirror-Client-1.2.2-windows-x64-portable.zip">便携版 <span>.zip</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/ET-Mirror-Client-Setup-1.2.3-x64.exe">安装包 <span>.exe · NSIS</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/ET-Mirror-Client-1.2.3-windows-x64-portable.zip">便携版 <span>.zip</span></a>
               </p>
             </div>
             <div class="dl-os">
               <h4>Android 6.0 及以上</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/ET-Mirror-Client-1.2.2-arm64-v8a.apk">arm64-v8a <span>.apk</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/ET-Mirror-Client-1.2.2-armeabi-v7a.apk">armeabi-v7a <span>.apk</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/ET-Mirror-Client-1.2.2-x86_64.apk">x86_64 <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/ET-Mirror-Client-1.2.3-arm64-v8a.apk">arm64-v8a <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/ET-Mirror-Client-1.2.3-armeabi-v7a.apk">armeabi-v7a <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/ET-Mirror-Client-1.2.3-x86_64.apk">x86_64 <span>.apk</span></a>
               </p>
             </div>
             <div class="dl-os">
               <h4>Linux x64</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/et-mirror-client-1.2.2-linux-x64.tar.gz">免安装包 <span>.tar.gz</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/et-mirror-client_1.2.2_amd64.deb">Debian / Ubuntu <span>.deb</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/et-mirror-client-1.2.3-linux-x64.tar.gz">免安装包 <span>.tar.gz</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/et-mirror-client_1.2.3_amd64.deb">Debian / Ubuntu <span>.deb</span></a>
               </p>
             </div>
             <p class="dl-meta">
-              <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.2/client-SHA256SUMS.txt">SHA256 校验</a>
-              <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.2.2">Release 说明</a>
+              <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/client-v1.2.3/client-SHA256SUMS.txt">SHA256 校验</a>
+              <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.2.3">Release 说明</a>
             </p>
           </article>
 
@@ -138,31 +139,40 @@
               <svg class="relay-mark" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg>
               <div>
                 <h3>中继服务器</h3>
-                <p>可选组件。自部署在一台有公网 IP 的服务器上，用于跨网络投屏；不配置中继时 App 仅支持局域网。</p>
+                <p>可选组件。自部署在一台有公网 IP 的服务器或手机上，用于跨网络投屏；不配置中继时 App 仅支持局域网。</p>
               </div>
             </div>
             <div class="dl-os">
               <h4>Linux x64（推荐）</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.2/et-relay-server-linux-x64">中继主程序 <span>单文件</span></a>
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.2/deploy_relay.sh">一键部署脚本 <span>.sh · 含 coturn</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/et-relay-server-linux-x64">中继主程序 <span>单文件</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/deploy_relay.sh">一键部署脚本 <span>.sh · 含 coturn</span></a>
               </p>
             </div>
             <div class="dl-os">
-              <h4>Windows x64</h4>
+              <h4>Windows x64 · 管理员一键部署</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.2/et-relay-server-windows-x64.exe">中继主程序 <span>.exe</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/et-relay-server-windows-x64.exe">中继主程序 <span>.exe</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/deploy_relay.ps1">一键部署脚本 <span>.ps1 · 管理员 · 含 coturn</span></a>
+              </p>
+            </div>
+            <div class="dl-os">
+              <h4>Android 6.0 及以上 · 手机中继端</h4>
+              <p class="dl-links">
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/ET-Mirror-Relay-1.2.3-arm64-v8a.apk">arm64-v8a <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/ET-Mirror-Relay-1.2.3-armeabi-v7a.apk">armeabi-v7a <span>.apk</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/ET-Mirror-Relay-1.2.3-x86_64.apk">x86_64 <span>.apk</span></a>
               </p>
             </div>
             <div class="dl-os">
               <h4>文档</h4>
               <p class="dl-links">
-                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.2/README.md">部署说明 <span>README.md</span></a>
+                <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/README.md">部署说明 <span>README.md</span></a>
               </p>
             </div>
             <p class="dl-meta">
-              <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.2/relay-SHA256SUMS.txt">SHA256 校验</a>
-              <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.2">Release 说明</a>
+              <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/relay-SHA256SUMS.txt">SHA256 校验</a>
+              <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.3">Release 说明</a>
             </p>
           </article>
         </div>
@@ -196,14 +206,14 @@
               <img src="assets/screenshots/pair.png" width="1280" height="800" loading="lazy" alt="服务端收到局域网配对请求时弹出的确认框">
             </figure>
             <h3><span>02</span> 客户端连接并配对</h3>
-            <p>局域网内会自动发现服务端，点击设备并输入 4 位配对码，由服务端确认；扫描二维码会自动读取配对码，直接放行，无需服务端确认。</p>
+            <p>局域网内会自动发现服务端，点击设备并输入 4 位配对码即可直接连接，无需服务端人工确认；扫描二维码会自动读取配对码并连接。首次配对后记住设备，下次点击直接观看，不再需要输入配对码。</p>
           </li>
           <li>
             <figure>
               <img src="assets/screenshots/watch.png" width="1280" height="800" loading="lazy" alt="客户端播放页实时画面与画质切换菜单：自动、4K 原画、1080P、720P、480P">
             </figure>
             <h3><span>03</span> 实时观看</h3>
-            <p>画面实时同步，多台客户端可同时观看。手机进入播放页自动切换横屏与沉浸式全屏，双指缩放、双击或点右下角按钮放大。</p>
+            <p>画面与系统声音实时同步，多台客户端可同时观看。手机进入播放页自动切换横屏与沉浸式全屏，默认自动画质；按返回键呼出遥控器，可调画质、延迟查看、声音与放大。</p>
           </li>
         </ol>
       </div>
@@ -212,40 +222,36 @@
     <section id="changes" class="section">
       <div class="wrap changes-grid">
         <div class="section-head">
-          <h2>1.2.2 更新记录</h2>
-          <p>2027-01-01</p>
+          <h2>1.2.3 更新记录</h2>
+          <p>2027-01-02</p>
         </div>
         <ul class="change-list">
           <li>
-            <h3>观看画质可切换</h3>
-            <p>客户端播放页新增画质菜单：自动、4K 原画、1080P 超清、720P 高清、480P 流畅。服务端按每个观看端独立调整编码分辨率与码率，多台设备可以选择不同画质。</p>
+            <h3>实时声音传输</h3>
+            <p>服务端捕获系统回环音频并随画面实时传输，客户端收到远端音频轨即播放声音；手机端使用扬声器播放并可在遥控器里静音和调节音量。</p>
           </li>
           <li>
-            <h3>自动横屏与放大</h3>
-            <p>Android / iOS 进入播放页自动转为横屏并进入沉浸式全屏，退出后恢复竖屏；支持双指缩放、双击放大和右下角放大 / 还原按钮。</p>
+            <h3>输入配对码直接连接，一次配对永久免输</h3>
+            <p>取消服务端人工确认弹窗：输入服务端显示的 4 位配对码即可直接投屏，扫码同样自动读取配对码直连。首次配对后双方持久保存配对令牌，下次选择同一设备直接连接；令牌失效时才需要重新输入配对码。</p>
           </li>
           <li>
-            <h3>受信任设备免确认重连</h3>
-            <p>首次配对成功后记住该客户端，下次再连接只需输入当前 4 位配对码即可直接观看，不再向服务端申请确认；扫码仍然自动取码直接配对。</p>
+            <h3>手机遥控器面板</h3>
+            <p>手机播放页隐藏顶部延迟与帧率统计，默认自动画质；按返回键呼出遥控器面板，可查看延迟与声音状态、切换 4K / 1080P / 720P / 480P、静音与调音量、放大或还原、断开投屏。</p>
           </li>
           <li>
-            <h3>更快、更流畅</h3>
-            <p>首次连接直接按所选画质编码，省去连上后再重建连接的一次协商；零缓冲解码即播、WARP 建连加速、旧连接迟到回调隔离，多台设备同时观看互不卡顿。</p>
+            <h3>自部署中继增强</h3>
+            <p>ET Relay 新增内置 STUN 兜底与 Windows 管理员一键部署脚本（含 coturn 安装、防火墙规则与开机任务），新增 Android 手机中继端 App，可让 Windows / Linux / 手机作为跨公网中继节点。</p>
           </li>
           <li>
-            <h3>中继端增强</h3>
-            <p>ET Relay 支持直接配置 PEM 证书以启用 HTTPS / WSS，无需再架 Nginx 反向代理；新增 <code>--check</code> 配置与监听自检；一键脚本可同时安装证书与 coturn。</p>
-          </li>
-          <li>
-            <h3>1.2.1 修复全部保留</h3>
-            <p>Windows 电脑端录屏源枚举与「无法申请录屏」修复、扫码免确认配对、多设备同时观看、Windows 服务端自动提权、NSIS 安装包与防火墙规则。</p>
+            <h3>低延迟与稳定性</h3>
+            <p>继续优化连接协商与发送码率，修复延迟与卡顿；保留 1.2.2 的画质切换、自动横屏与缩放、多设备同时观看、Windows 录屏修复与 NSIS 安装包。</p>
           </li>
         </ul>
         <p class="change-more">
           完整说明见
-          <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.2.2">服务端 Release</a>、
-          <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.2.2">客户端 Release</a>、
-          <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.2">中继 Release</a>。
+          <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/server-v1.2.3">服务端 Release</a>、
+          <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/client-v1.2.3">客户端 Release</a>、
+          <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.3">中继 Release</a>。
         </p>
       </div>
     </section>
@@ -260,13 +266,16 @@
           <ul class="relay-points">
             <li><strong>设备目录与信令中继</strong>：HTTP API 与 WebSocket 信令走 TCP 45680，支持 IPv4 / IPv6 双栈。</li>
             <li><strong>直连 HTTPS / WSS</strong>：传入 <code>--tls-cert</code> 与 <code>--tls-key</code> 即可启用自己的证书，不必再套反向代理。</li>
-            <li><strong>STUN / TURN 兜底</strong>：<code>deploy_relay.sh</code> 会同时安装 coturn，用同一个 Key 签发临时凭证，支持 UDP 打洞与强制中继。</li>
+            <li><strong>STUN / TURN 兜底</strong>：Linux 的 <code>deploy_relay.sh</code> 与 Windows 管理员一键脚本都会安装 coturn，用同一个 Key 签发临时凭证，支持 UDP 打洞与强制中继；Windows 无 coturn 时中继自身提供内置 STUN。</li>
+            <li><strong>Windows 一键部署</strong>：右键 <code>deploy_relay.ps1</code> 用 PowerShell 管理员运行，自动下载安装中继与 coturn、放行防火墙并注册开机任务。</li>
+            <li><strong>Android 手机中继端</strong>：安装 ET-Mirror-Relay APK，填写同一个 Key 后点启动即可作为中继节点（含前台保活服务）。</li>
             <li><strong>自检与文档</strong>：<code>--check</code> 验证 Key、证书和端口监听；完整参数、Windows 运行方式与排查步骤见部署说明。</li>
           </ul>
           <p class="relay-links">
-            <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.2">中继 Release</a>
-            <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.2/README.md">部署说明 README.md</a>
-            <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.2/deploy_relay.sh">下载 deploy_relay.sh</a>
+            <a href="https://github.com/ETQWFD/ET-Mirror/releases/tag/relay-v1.2.3">中继 Release</a>
+            <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/README.md">部署说明 README.md</a>
+            <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/deploy_relay.sh">下载 deploy_relay.sh</a>
+            <a href="https://github.com/ETQWFD/ET-Mirror/releases/download/relay-v1.2.3/deploy_relay.ps1">下载 deploy_relay.ps1</a>
           </p>
         </div>
         <div class="terminal" aria-label="中继服务器部署命令示例">
@@ -286,6 +295,8 @@ sudo bash deploy_relay.sh --host relay.example.com \
   --tls-cert /etc/et-relay/tls/relay.crt \
   --tls-key  /etc/et-relay/tls/relay.key</code></pre>
           <div class="terminal-foot">
+            <p>Windows 管理员一键部署（PowerShell）：</p>
+            <pre><code>powershell -ExecutionPolicy Bypass -File .\deploy_relay.ps1 -Key "你的Key"</code></pre>
             <p>部署完成后，服务端与客户端填写相同内容：</p>
             <dl>
               <dt>ID 服务器</dt><dd>relay.example.com:45680</dd>
@@ -293,7 +304,7 @@ sudo bash deploy_relay.sh --host relay.example.com \
               <dt>API 服务器</dt><dd>https://relay.example.com:45680</dd>
               <dt>Key</dt><dd>部署脚本最后打印的密钥</dd>
             </dl>
-            <p class="terminal-note">云服务器安全组需放行 TCP 45680，以及 coturn 的 TCP / UDP 3478 与 UDP 49160–49200。Windows 中继可运行 <code>et-relay-server-windows-x64.exe --key "..."</code>，仅提供目录与信令转发。</p>
+            <p class="terminal-note">云服务器安全组需放行 TCP 45680，以及 coturn 的 TCP / UDP 3478 与 UDP 49160–49200。Android 手机中继端安装后填写 Key 点启动即可。Windows 中继也可手动运行 <code>et-relay-server-windows-x64.exe --key "..."</code>，或使用一键脚本自动完成管理员部署。</p>
           </div>
         </div>
       </div>
@@ -304,7 +315,7 @@ sudo bash deploy_relay.sh --host relay.example.com \
     <div class="wrap footer-inner">
       <div class="footer-brand">
         <img src="assets/icon-64.png" width="22" height="22" alt="">
-        <span>ET Mirror 1.2.2 · ETOS</span>
+        <span>ET Mirror 1.2.3 · ETOS</span>
       </div>
       <nav aria-label="页脚链接">
         <a href="https://github.com/ETQWFD/ET-Mirror">GitHub</a>

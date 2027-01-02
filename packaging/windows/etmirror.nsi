@@ -5,14 +5,14 @@
 
 ; ETOS Mirror · NSIS 安装包脚本（Windows x64）
 ; 用法（先运行 packaging\windows\build_windows.ps1 生成 dist\windows\<role>\）：
-;   makensis /DAppRole=server /DAppVersion=1.2.2 packaging\windows\etmirror.nsi
-;   makensis /DAppRole=client /DAppVersion=1.2.2 packaging\windows\etmirror.nsi
+;   makensis /DAppRole=server /DAppVersion=1.2.3 packaging\windows\etmirror.nsi
+;   makensis /DAppRole=client /DAppVersion=1.2.3 packaging\windows\etmirror.nsi
 
 !ifndef AppRole
   !define AppRole "server"
 !endif
 !ifndef AppVersion
-  !define AppVersion "1.2.2"
+  !define AppVersion "1.2.3"
 !endif
 
 !if "${AppRole}" == "server"

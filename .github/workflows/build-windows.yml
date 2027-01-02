@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（例如 1.2.2）"
+        description: "版本号（例如 1.2.3）"
         required: true
-        default: "1.2.2"
+        default: "1.2.3"
 
 permissions:
   contents: write
@@ -50,6 +50,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item packaging\relay\deploy_relay.sh dist\relay\deploy_relay.sh -Force
+          Copy-Item packaging\relay\deploy_relay.ps1 dist\relay\deploy_relay.ps1 -Force
           Copy-Item packaging\relay\README.md dist\relay\README.md -Force
 
       - name: Upload relay artifacts
@@ -60,6 +61,7 @@ jobs:
           path: |
             dist/relay/et-relay-server-windows-x64.exe
             dist/relay/deploy_relay.sh
+            dist/relay/deploy_relay.ps1
             dist/relay/README.md
 
       - name: Publish relay GitHub Release
@@ -72,12 +74,12 @@ jobs:
           $notes = @(
             "ET Relay 自部署中继服务器 v$v（ET Mirror）",
             "",
-            "1. 纯 Dart 单文件实现：设备目录 API（/api/devices，x-et-key 鉴权）、WebSocket 信令中继（/ws）、健康检查（/health），支持 IPv4/IPv6 双栈，/health 增加 TLS 状态字段。",
-            "2. 新增直连 HTTPS/WSS：启动时传入 --tls-cert 与 --tls-key（或环境变量 ET_RELAY_TLS_CERT / ET_RELAY_TLS_KEY），中继自身提供加密服务，无需再架设 Nginx/Caddy 反向代理。",
-            "3. 新增 --check 自检：验证 Key 格式、证书/私钥可加载和端口监听（临时端口，不影响正在运行的服务）；Key 统一校验为至少 8 位可见 ASCII 字符。",
-            "4. 配套 deploy_relay.sh 支持 --tls-cert / --tls-key：把证书安装到 /etc/et-relay/tls 并写入 systemd 环境，同时一键安装 coturn STUN/TURN（use-auth-secret 临时凭证，与中继共用 Key）并放行防火墙端口。",
-            "5. et-relay-server-windows-x64.exe 含目录/信令中继与 HTTPS/WSS（TCP 45680）；STUN/TURN 请在 Linux 上使用一键脚本或另行部署 coturn。",
-            "6. ET Mirror 服务端/客户端默认不配置中继，只支持局域网；在「设置 → 连接中继器」中填写本服务器的地址与 Key 后即可跨网络远程观看。",
+            "1. 设备目录 API（/api/devices，x-et-key 鉴权）、WebSocket 信令中继（/ws）、健康检查（/health），支持 IPv4/IPv6 双栈与 HTTPS/WSS 内置 TLS（--tls-cert / --tls-key）及 --check 自检。",
+            "2. 新增内置 STUN 应答器（--stun-port，默认 UDP 3478；设为 0 关闭，设为 -1 使用临时端口），即使未安装 coturn 也可完成 UDP 打洞探测；/health 返回 stunActive 状态。",
+            "3. 新增 Windows 管理员一键部署脚本 deploy_relay.ps1：右键管理员运行或 powershell -ExecutionPolicy Bypass -File deploy_relay.ps1 -Key ""你的Key""，自动安装到 Program Files、下载并配置 coturn TURN 服务（失败时回退内置 STUN）、放行防火墙、注册开机计划任务并做健康检查。",
+            "4. Linux deploy_relay.sh 继续一键安装中继与 coturn，并默认关闭内置 STUN 避免与 coturn 争用 3478 端口。",
+            "5. 新增 Android 手机中继端（ET-Mirror-Relay APK，随 Release 资产提供）：填写同一个 Key 点启动即可在手机上运行中继节点，带前台保活服务与状态统计，适合没有公网服务器的场景配合内网穿透或公网 IP 使用。",
+            "6. ET Mirror 服务端/客户端默认不配置中继，只支持局域网；在「设置 → 连接中继器」中填写同一组地址与 Key 后即可跨网络远程投屏，支持 TCP/UDP 打洞与 TURN 中继转发，跨洲可用。",
             "",
             "详细部署说明见 README.md。"
           )
@@ -90,7 +92,7 @@ jobs:
             gh release edit $tag --title "ET Relay 中继服务器 v$v" --notes-file $notesFile
           }
           if ($LASTEXITCODE -ne 0) { throw "gh release create/edit failed for $tag" }
-          gh release upload $tag dist\relay\et-relay-server-windows-x64.exe dist\relay\deploy_relay.sh dist\relay\README.md --clobber
+          gh release upload $tag dist\relay\et-relay-server-windows-x64.exe dist\relay\deploy_relay.sh dist\relay\deploy_relay.ps1 dist\relay\README.md --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag" }
 
   build-windows:
@@ -171,12 +173,12 @@ jobs:
               $lines = @(
                 "ET Mirror 服务端（ETOS）v$v",
                 "",
-                "1. 新增按观看端独立的画质控制：客户端可切换 自动 / 4K 原画 / 1080P 超清 / 720P 高清 / 480P 流畅；服务端为每台观看端独立按目标档位降采样与限制码率/帧率编码，切换时复用屏幕流只重建该客户端的连接，多台设备可各选各的画质互不影响，也不会重复弹出录屏授权。",
-                "2. 首次连接直接按客户端所选画质编码，省去连上后再重建的一次协商；新增受信任设备免确认重连：首次配对成功后记住该设备，下次客户端只需输入当前 4 位配对码即可直连，无需服务端再次允许。",
-                "3. 服务端继续支持自部署 ET Relay 中继远程投屏，新版中继支持 HTTPS/WSS 直连与 --check 自检。",
-                "4. 保留 1.2.1 修复：Windows 电脑端录屏源枚举与「无法申请录屏/服务端录屏失败」修复；扫码配对自动获取配对码并直接放行，局域网设备仍需配对码并由服务端确认；多设备同时观看与配对请求队列；服务端每次运行通过 UAC 自动获取管理员权限。",
-                "5. Windows 继续使用 NSIS 安装包（服务端管理员权限，安装/卸载自动维护 TCP 45679 / UDP 45678 防火墙规则），同时提供便携包；继续支持检查更新（只更新服务端自身）与许可协议。",
-                "6. 版本号升级至 1.2.2（Android versionCode：arm64-v8a 4007 / armeabi-v7a 3007 / x86_64 6007）。",
+                "1. 新增实时声音传输：服务端捕获系统回环音频（Windows 屏幕流回环 / Linux PulseAudio monitor，无音频轨时回退采集麦克风），随屏幕流实时编码发送，客户端即可听到电脑声音。",
+                "2. 取消服务端人工确认：客户端输入正确 4 位配对码或扫码读取配对码后直接放行并开始投屏，无需服务端再点允许；首次配对签发 32 位持久配对令牌（trusted_client_tokens_v1），客户端后续直接凭令牌免输配对码连接，令牌失效才提示重新输入。",
+                "3. 继续支持多台设备同时观看，每台观看端独立切换 自动 / 4K 原画 / 1080P 超清 / 720P 高清 / 480P 流畅，互不影响。",
+                "4. 完善自部署 ET Relay 中继：内置 STUN、Windows 管理员一键部署脚本 deploy_relay.ps1（自动安装 coturn、防火墙与开机任务）、Linux 一键脚本、Android 手机中继端；跨公网/跨洲远程投屏更稳定。",
+                "5. 保留并修复：Windows 电脑端录屏源枚举与「无法申请录屏 / 服务端录屏失败」问题；低延迟连接协商、发送码率与卡顿修复；服务端每次运行自动通过 UAC 申请管理员权限；Windows 使用 NSIS 安装包并自动维护防火墙规则（TCP 45679 / UDP 45678），同时提供便携包。",
+                "6. 版本号升级至 1.2.3（Android versionCode：arm64-v8a 4008 / armeabi-v7a 3008 / x86_64 6008）。",
                 "",
                 "本 Release 仅包含服务端产物（服务端不会更新成客户端）。"
               )
@@ -186,13 +188,12 @@ jobs:
               $lines = @(
                 "ET Mirror 客户端（ETOS）v$v",
                 "",
-                "1. 播放页新增画质菜单：自动 / 4K 原画 / 1080P 超清 / 720P 高清 / 480P 流畅；切换立即生效并记住上次选择，重连后自动沿用；每台客户端独立画质。",
-                "2. 手机端进入播放页自动切换横屏与沉浸式全屏，退出播放页恢复竖屏；支持双指缩放、双击放大/还原，以及右下角放大/还原按钮，横屏观看更清晰。",
-                "3. 受信任设备免确认重连：首次配对成功后，下次选择同一服务端只需输入当前 4 位配对码即可直接连接，无需服务端再次确认；扫码仍然自动取码直接配对。",
-                "4. 修复延迟与卡顿：首次连接直接按所选画质出图，避免二次重协商；零缓冲解码即播、WARP 建连加速、旧连接迟到回调隔离；继续支持自部署 ET Relay 中继远程投屏与 P2P 打洞 / TURN 回落。",
-                "5. 保留 1.2.1 修复（扫码自动配对无需服务端确认、局域网配对需输入配对码并由服务端确认、连接电脑端录屏正常、多设备观看）。",
-                "6. 检查更新只更新客户端自身，支持「暂不更新」/「立即更新」跳转本仓库；许可协议免责声明同步至 1.2.2。",
-                "7. 版本号升级至 1.2.2（Android versionCode：arm64-v8a 4007 / armeabi-v7a 3007 / x86_64 6007）。",
+                "1. 新增实时声音播放：收到服务端远端音频轨即开始播放，支持在播放页/遥控器静音与调节音量，手机默认扬声器外放。",
+                "2. 配对体验升级：输入正确 4 位配对码直接连接，无需等待服务端确认；首次配对后永久保存配对令牌，下次点击同一服务端直接观看，不再输入配对码；扫码仍然自动取码直连。",
+                "3. 手机播放页改版：隐藏顶部延迟/帧率/分辨率统计，默认自动画质；按返回键呼出遥控器面板，可查看延迟与声音状态、切换 自动 / 4K / 1080P / 720P / 480P、静音调音量、放大/还原与断开；保留自动横屏、双指缩放与双击放大。",
+                "4. 桌面端顶栏保留实时统计，可切换五档画质；继续支持自部署 ET Relay 中继跨网络观看、P2P 打洞与 TURN 回退。",
+                "5. 修复延迟与卡顿：继续优化连接协商与零缓冲解码，首次连接直接按所选画质出图；保留 Windows 电脑端录屏修复、多设备同时观看。",
+                "6. 版本号升级至 1.2.3（Android versionCode：arm64-v8a 4008 / armeabi-v7a 3008 / x86_64 6008）。",
                 "",
                 "本 Release 仅包含客户端产物（客户端不会更新成服务端）。"
               )

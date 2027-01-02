@@ -51,6 +51,7 @@ void main() {
       port: 0,
       bindAddress: '127.0.0.1',
       log: logs.add,
+      stunPort: 0,
     );
     await server.start();
     base = '127.0.0.1:${server.portInUse}';
@@ -58,6 +59,44 @@ void main() {
 
   tearDown(() async {
     await server.stop();
+  });
+
+  test('内置 STUN 应答 Binding 请求并返回 XOR-MAPPED-ADDRESS', () async {
+    final stunServer = RelayServer(
+      key: _key,
+      port: 0,
+      bindAddress: '127.0.0.1',
+      stunPort: -1,
+    );
+    await stunServer.start();
+    addTearDown(stunServer.stop);
+    expect(stunServer.stunRunning, isTrue);
+    final sock = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(sock.close);
+    final txid = <int>[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    final req = <int>[0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42, ...txid];
+    sock.send(req, InternetAddress.loopbackIPv4, stunServer.stunPortInUse);
+    final done = Completer<Datagram>();
+    sock.listen((event) {
+      if (event == RawSocketEvent.read && !done.isCompleted) {
+        final dg = sock.receive();
+        if (dg != null) done.complete(dg);
+      }
+    });
+    final dg = await done.future.timeout(const Duration(seconds: 3));
+    final d = dg.data;
+    expect(d.length, 32);
+    expect(d[0], 0x01);
+    expect(d[1], 0x01);
+    expect(d[20], 0x00);
+    expect(d[21], 0x20);
+    expect(d[25], 0x01);
+    final port = ((d[26] ^ 0x21) << 8) | (d[27] ^ 0x12);
+    expect(port, sock.port);
+    expect(d[28] ^ 0x21, 127);
+    expect(d[29] ^ 0x12, 0);
+    expect(d[30] ^ 0xA4, 0);
+    expect(d[31] ^ 0x42, 1);
   });
 
   test('健康检查、设备鉴权与 Key 校验', () async {
