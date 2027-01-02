@@ -340,14 +340,17 @@ curl -H "x-et-key: 你的密钥" http://127.0.0.1:45680/api/devices
 
 ---
 
-## 7. 验证记录（云主机，2027-01-01）
+## 7. 验证记录（云主机，2027-01-02）
 
 ### 1.2.3（2027-01-02）
 - `flutter analyze`：No issues found；`flutter test`：51 项全部通过（新增配对令牌/空 code 令牌请求、内置 STUN、手机隐藏统计/返回键遥控器面板/面板切换 4K 等用例）。
 - 实时声音实机验证（Linux Xvfb 双屏 1280×800 + PulseAudio `et_null` 空设备循环播放 440 Hz 提示音）：服务端启动日志出现 `ET Mirror: 已捕获系统实时声音（屏幕流回环音频）`；客户端输入服务端配对码 6935 后日志出现 `收到远端实时音频轨，开始播放声音` 与 `已收到远端实时音频数据包（有声播放正常）`，确认客户端实际收到音频包。
 - 免确认与永久免输实机验证：客户端输入 6935 点连接后直接进入投屏，服务端全程无确认弹窗，日志 `配对通过 ... via=false cid=66c7ba95-... code tokenIssued`；双方本地 `shared_preferences.json` 分别写入 `trusted_client_tokens_v1`（按 cid）与 `trusted_server_tokens_v1`（按服务端 ID），令牌值一致。点击断开后再次点击同一设备直接连接、未弹出配对码输入框，服务端日志变为 `via=false ... token tokenIssued`，客户端再次出现两条音频日志。
 - Linux 正式包：`packaging/linux/build_linux.sh all` 产出 1.2.3 tar.gz + deb 四个包；Linux 中继二进制重新编译为 `et-relay-server-linux-x64` 并通过 `--version`（ET Relay 1.2.3）与 `--check` 自检。
-- Android / Windows / Release / 官网 / update.json：见交付目录 `ET-Mirror-1.2.3`、GitHub Release `server-v1.2.3` / `client-v1.2.3` / `relay-v1.2.3` 与官网 `https://etqwfd.github.io/ET-Mirror/`。
+- Android 正式包：`flutter build apk --release --split-per-abi --obfuscate` 构建服务端/客户端/中继端三个 flavor 共 9 个 APK；`aapt dump badging` 校验 versionName 均为 `1.2.3`、versionCode 为 `4008/3008/6008`，包名 `com.et.etmirror.server` / `com.et.etmirror.client` / `com.et.etmirror.relay`，应用名分别为「ETOS Mirror 服务端」「ETOS Mirror 客户端」「ET Relay 中继端」；中继端声明 `FOREGROUND_SERVICE` 与 `FOREGROUND_SERVICE_SPECIAL_USE` 权限。体积（arm64/v7/x64）：服务端 31.75/23.44/37.14 MB，客户端 32.21/24.00/37.67 MB，中继端 31.14/22.75/36.46 MB。
+- Windows CI：GitHub Actions 运行 `53234556717` 成功（`build-relay` 2m24s、`build-windows` 8m46s），产出 `ET-Mirror-Server-Setup-1.2.3-x64.exe`、`ET-Mirror-Client-Setup-1.2.3-x64.exe`（PE32 Nullsoft Installer）与两个便携 zip、新版中继 exe 与 `deploy_relay.ps1`；已归档到 `dist/windows/`、`dist/relay/` 并上传 Release。
+- 线上校验：`update.json` 与官网均已更新到 1.2.3；`update.json` 三端 22 个下载地址 + 官网 Release 链接共 28 个 URL 全部 HTTP 200。
+- 交付目录：`ET-Mirror-1.2.3/`；GitHub Release `server-v1.2.3` / `client-v1.2.3` / `relay-v1.2.3`；官网 `https://etqwfd.github.io/ET-Mirror/`。
 
 ### 1.2.2
 - 画质重协商实测：服务端 Xvfb 1280×800，客户端预置 480P 后连接，服务端日志 `quality ... -> 480p (renegotiated, scale=1.67, source=1280x800)`，客户端显示「画质 480P 流畅」、实际解码 384×240（4 核云主机软件编码器进一步 CPU 自适应）、24 fps；同一服务端同时连接第二台 1080P 客户端，服务端 `-> 1080p (renegotiated, scale=1.00, source=1280x800)`，客户端 1280×800 · 25 fps，第一台仍保持 480P 投屏互不影响，服务端首页显示「投屏 2 台」。
